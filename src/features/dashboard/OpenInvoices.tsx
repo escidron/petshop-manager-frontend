@@ -154,7 +154,7 @@ export default function OpenInvoices({
       <TextField
         fullWidth
         size="small"
-        placeholder="Buscar por cliente..."
+        placeholder="Buscar por cliente ou pet..."
         value={searchTerm}
         onChange={(e) => setSearchTerm(e.target.value)}
         InputProps={{

@@ -214,11 +214,11 @@ const AppointmentListItem = ({ appointment, openDetails }: Props) => {
         >
           <Box
             sx={{
-              display: { xs: "none", sm: "flex" },
+              display: "flex",
               alignItems: "center",
               gap: 0.75,
               justifyContent: "flex-end",
-              minWidth: { sm: 120 },
+              minWidth: { xs: "auto", sm: 120 },
               flexShrink: 0,
               flexWrap: "nowrap",
             }}
@@ -230,7 +230,9 @@ const AppointmentListItem = ({ appointment, openDetails }: Props) => {
                 size="small"
               />
             )}
-            <AppointmentStatusChip status={appointment.status} size="small" />
+            <Box sx={{ display: { xs: "none", sm: "flex" }, alignItems: "center" }}>
+              <AppointmentStatusChip status={appointment.status} size="small" />
+            </Box>
           </Box>
           <Box
             sx={{
