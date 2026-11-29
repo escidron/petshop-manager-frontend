@@ -37,6 +37,8 @@ import type { Client } from "../../clients/types";
 import type { Service } from "../../tenant_services/types";
 import type { Product } from "../../products/types";
 import type { Package } from "../../packages/types";
+import type { DaycarePackage } from "../../daycare/types";
+import type { Comanda } from "../schemas";
 import { getCompatiblePetsForPackage, getCompatiblePetsForService } from "../../../utils/serviceMatcher";
 import { Button } from "../../../components/Button/Button";
 import ProductPhotosPreviewModal from "../../products/ProductPhotosPreviewModal";
@@ -51,9 +53,12 @@ interface POSCatalogPanelProps {
   products: Product[];
   services: Service[];
   packages: Package[];
+  daycarePackages?: DaycarePackage[];
   appointments?: Appointment[];
+  daycareComandas?: Comanda[];
   getAppointmentPrice?: (apt: Appointment) => number;
   onPullAppointment?: (apt: Appointment) => void;
+  onPullComanda?: (comanda: Comanda) => void;
   onTabChange: (tab: CatalogTab) => void;
   onSearchChange: (term: string) => void;
   onViewModeChange: (mode: "grid" | "list") => void;
@@ -61,7 +66,7 @@ interface POSCatalogPanelProps {
   lowStockExpanded: boolean;
   onLowStockToggle: () => void;
   onAddItem: (
-    item: { id: number; name: string; price_cents?: number; quantity?: number },
+    item: { id: number; name: string; price_cents?: number; quantity?: number; is_daycare_package?: boolean },
     type: "product" | "service" | "package"
   ) => void;
   selectedClient?: Client | null;
@@ -178,13 +183,16 @@ export default function POSCatalogPanel({
   products,
   services,
   packages,
+  daycarePackages = [],
   onTabChange,
   onSearchChange,
   onViewModeChange,
   onAddItem,
   appointments = [],
+  daycareComandas = [],
   getAppointmentPrice,
   onPullAppointment,
+  onPullComanda,
   lowStockProducts,
   lowStockExpanded,
   onLowStockToggle,
@@ -201,6 +209,8 @@ export default function POSCatalogPanel({
 }: POSCatalogPanelProps) {
   const [productLimit, setProductLimit] = useState(24);
   const [previewProduct, setPreviewProduct] = useState<Product | null>(null);
+  const [packageCategory, setPackageCategory] = useState<"grooming" | "daycare">("grooming");
+  const [appointmentCategory, setAppointmentCategory] = useState<"grooming" | "daycare">("grooming");
 
   const activeClientPets = clientPets.filter((p) => !p.is_deceased);
   const hasClientWithPets = Boolean(selectedClient && activeClientPets.length > 0);
@@ -599,19 +609,250 @@ export default function POSCatalogPanel({
       {activeTab === "appointments" && (
         isLoading ? (
           <POSSkeleton viewMode="list" />
-        ) : appointments.length === 0 ? (
-          <Paper elevation={0} sx={{ p: 4, textAlign: "center", border: "1px solid", borderColor: "divider", borderRadius: 3, bgcolor: "background.paper" }}>
-            <Calendar size={36} style={{ opacity: 0.2, marginBottom: 8 }} />
-            <Typography variant="body1" sx={{ fontWeight: 600, color: "text.primary" }}>
-              {searchTerm ? "Nenhum resultado encontrado" : "Nenhuma pendência"}
-            </Typography>
-            <Typography variant="body2" sx={{ color: "text.primary", mt: 0.5 }}>
-              {searchTerm ? "Tente buscar por outro nome" : "Agendamentos finalizados aparecerão aqui"}
-            </Typography>
-          </Paper>
         ) : (
-          <Box sx={{ display: "flex", flexDirection: "column" }}>
-            {appointments.slice(0, productLimit).map(renderAppointment)}
+          <Box>
+            <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 1, mb: 2 }}>
+              <Box sx={{ display: "flex", alignItems: "center", gap: 1.25, flexWrap: "wrap" }}>
+                <Typography variant="overline" sx={{ fontWeight: 800, color: "primary.main", display: "block" }}>
+                  {searchTerm
+                    ? `Resultados para "${searchTerm}"`
+                    : appointmentCategory === "grooming"
+                    ? "Agendamentos Pendentes (Banho & Tosa)"
+                    : "Pendências de Creche / Hotel"}
+                </Typography>
+
+                {/* Seletor de Categoria de Agendamentos */}
+                <Box
+                  sx={{
+                    bgcolor: "background.paper",
+                    borderRadius: 2,
+                    p: 0.4,
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 0.5,
+                    border: "1px solid",
+                    borderColor: "divider",
+                  }}
+                >
+                  <Button
+                    size="small"
+                    variant={appointmentCategory === "grooming" ? "contained" : "text"}
+                    onClick={() => setAppointmentCategory("grooming")}
+                    sx={{
+                      fontSize: "0.72rem",
+                      py: 0.4,
+                      px: 1.25,
+                      minWidth: "auto",
+                      borderRadius: 1.5,
+                      textTransform: "none",
+                      fontWeight: 700,
+                      boxShadow: "none",
+                      color: appointmentCategory === "grooming" ? "white" : "text.secondary",
+                      "&:hover": { boxShadow: "none" },
+                    }}
+                  >
+                    Banho & Tosa ({appointments.length})
+                  </Button>
+                  <Button
+                    size="small"
+                    variant={appointmentCategory === "daycare" ? "contained" : "text"}
+                    onClick={() => setAppointmentCategory("daycare")}
+                    sx={{
+                      fontSize: "0.72rem",
+                      py: 0.4,
+                      px: 1.25,
+                      minWidth: "auto",
+                      borderRadius: 1.5,
+                      textTransform: "none",
+                      fontWeight: 700,
+                      boxShadow: "none",
+                      color: appointmentCategory === "daycare" ? "white" : "text.secondary",
+                      "&:hover": { boxShadow: "none" },
+                    }}
+                  >
+                    Creche / Hotel ({daycareComandas.length})
+                  </Button>
+                </Box>
+              </Box>
+            </Box>
+
+            {appointmentCategory === "grooming" ? (
+              appointments.length === 0 ? (
+                <Paper elevation={0} sx={{ p: 4, textAlign: "center", border: "1px solid", borderColor: "divider", borderRadius: 3, bgcolor: "background.paper" }}>
+                  <Calendar size={36} style={{ opacity: 0.2, marginBottom: 8 }} />
+                  <Typography variant="body1" sx={{ fontWeight: 600, color: "text.primary" }}>
+                    {searchTerm ? "Nenhum resultado encontrado" : "Nenhuma pendência"}
+                  </Typography>
+                  <Typography variant="body2" sx={{ color: "text.primary", mt: 0.5 }}>
+                    {searchTerm ? "Tente buscar por outro nome" : "Agendamentos finalizados aparecerão aqui"}
+                  </Typography>
+                </Paper>
+              ) : (
+                <Box sx={{ display: "flex", flexDirection: "column" }}>
+                  {appointments.slice(0, productLimit).map(renderAppointment)}
+                </Box>
+              )
+            ) : daycareComandas.length === 0 ? (
+              <Paper elevation={0} sx={{ p: 4, textAlign: "center", border: "1px solid", borderColor: "divider", borderRadius: 3, bgcolor: "background.paper" }}>
+                <Calendar size={36} style={{ opacity: 0.2, marginBottom: 8 }} />
+                <Typography variant="body1" sx={{ fontWeight: 600, color: "text.primary" }}>
+                  {searchTerm ? "Nenhum resultado encontrado" : "Nenhuma pendência de Creche / Hotel"}
+                </Typography>
+                <Typography variant="body2" sx={{ color: "text.primary", mt: 0.5 }}>
+                  {searchTerm
+                    ? "Tente buscar por outro nome"
+                    : "Pacotes e diárias agendados na Creche aparecerão aqui"}
+                </Typography>
+              </Paper>
+            ) : (
+              <Box sx={{ display: "flex", flexDirection: "column" }}>
+                {daycareComandas.slice(0, productLimit).map((cmd) => {
+                  const refDate = cmd.updated_at || cmd.created_at;
+                  const isToday = dayjs(refDate).isSame(dayjs(), "day");
+                  const activeItems = (cmd.items || []).filter(
+                    (i) => !i.status || i.status === "active"
+                  );
+                  const daycareItems = activeItems.filter((i) =>
+                    i.name?.toLowerCase().includes("creche")
+                  );
+                  const displayItems = daycareItems.length > 0 ? daycareItems : activeItems;
+                  const effectiveTotal =
+                    activeItems.length > 0
+                      ? Math.max(
+                          0,
+                          activeItems.reduce((acc, i) => acc + (i.subtotal || 0), 0) -
+                            (cmd.discount_amount || 0)
+                        )
+                      : cmd.total_amount;
+                  const clientName = cmd.client?.name || "Cliente";
+
+                  return (
+                    <Paper
+                      key={`daycare-cmd-${cmd.id}`}
+                      elevation={0}
+                      onClick={() => onPullComanda && onPullComanda(cmd)}
+                      sx={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 2,
+                        p: 2,
+                        mb: 1.5,
+                        border: "1px solid",
+                        borderColor: "divider",
+                        borderRadius: 3,
+                        bgcolor: "background.paper",
+                        cursor: "pointer",
+                        transition: "all 0.18s ease",
+                        "&:hover": {
+                          borderColor: "primary.main",
+                          bgcolor: (theme) => alpha(theme.palette.primary.main, 0.03),
+                        },
+                      }}
+                    >
+                      <Box
+                        sx={{
+                          width: 48,
+                          height: 48,
+                          borderRadius: 2,
+                          bgcolor: isToday
+                            ? (theme) => alpha(theme.palette.primary.main, 0.1)
+                            : "action.hover",
+                          display: "flex",
+                          flexDirection: "column",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          flexShrink: 0,
+                          color: isToday ? "primary.main" : "text.primary",
+                        }}
+                      >
+                        {isToday ? (
+                          <>
+                            <Clock size={14} />
+                            <Typography
+                              variant="caption"
+                              sx={{ fontWeight: 800, fontSize: "0.6rem", mt: 0.25 }}
+                            >
+                              HOJE
+                            </Typography>
+                          </>
+                        ) : (
+                          <>
+                            <Typography
+                              variant="caption"
+                              sx={{ fontWeight: 800, lineHeight: 1.2, fontSize: "0.75rem" }}
+                            >
+                              {dayjs(refDate).format("DD")}
+                            </Typography>
+                            <Typography
+                              variant="caption"
+                              sx={{ fontWeight: 600, fontSize: "0.6rem", opacity: 0.7 }}
+                            >
+                              {dayjs(refDate).format("MMM").toUpperCase()}
+                            </Typography>
+                          </>
+                        )}
+                      </Box>
+
+                      <Box sx={{ flex: 1, minWidth: 0 }}>
+                        <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 0.4 }}>
+                          <Typography
+                            variant="body1"
+                            sx={{
+                              fontWeight: 800,
+                              color: "text.primary",
+                              whiteSpace: "nowrap",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                            }}
+                          >
+                            {clientName}
+                          </Typography>
+                          <Chip
+                            label="CRECHE"
+                            size="small"
+                            color="primary"
+                            variant="outlined"
+                            sx={{ height: 20, fontSize: "0.6rem", fontWeight: 800 }}
+                          />
+                        </Box>
+                        <Typography
+                          variant="caption"
+                          sx={{
+                            color: "text.primary",
+                            fontWeight: 500,
+                            display: "block",
+                            whiteSpace: "nowrap",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                          }}
+                        >
+                          {displayItems.map((i) => i.name).join(" • ")}
+                        </Typography>
+                      </Box>
+
+                      <Box
+                        sx={{
+                          textAlign: "right",
+                          display: "flex",
+                          flexDirection: "column",
+                          alignItems: "flex-end",
+                        }}
+                      >
+                        {effectiveTotal > 0 && (
+                          <Typography
+                            variant="subtitle2"
+                            sx={{ fontWeight: 800, color: "success.main" }}
+                          >
+                            R$ {effectiveTotal.toFixed(2)}
+                          </Typography>
+                        )}
+                        <ArrowRight size={18} className="arrow-icon" style={{ opacity: 0.4 }} />
+                      </Box>
+                    </Paper>
+                  );
+                })}
+              </Box>
+            )}
           </Box>
         )
       )}
@@ -1008,15 +1249,73 @@ export default function POSCatalogPanel({
       {activeTab === "packages" && (
         isLoading ? (
           <POSSkeleton viewMode={viewMode} />
-        ) : packages.length > 0 ? (
+        ) : (
           <Box>
             <Box sx={{ display: "flex", flexDirection: "column", gap: 1.5, mb: 2 }}>
               <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 1 }}>
-                <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+                <Box sx={{ display: "flex", alignItems: "center", gap: 1.25, flexWrap: "wrap" }}>
                   <Typography variant="overline" sx={{ fontWeight: 800, color: "primary.main", display: "block" }}>
-                    {searchTerm ? `Resultados para "${searchTerm}"` : "Pacotes de Serviços / Produtos"}
+                    {searchTerm
+                      ? `Resultados para "${searchTerm}"`
+                      : packageCategory === "grooming"
+                      ? "Pacotes de Serviços / Produtos"
+                      : "Pacotes de Creche / Hotel"}
                   </Typography>
-                  {hasClientWithPets && (
+
+                  {/* Seletor de Categoria de Pacotes */}
+                  <Box
+                    sx={{
+                      bgcolor: "background.paper",
+                      borderRadius: 2,
+                      p: 0.4,
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 0.5,
+                      border: "1px solid",
+                      borderColor: "divider",
+                    }}
+                  >
+                    <Button
+                      size="small"
+                      variant={packageCategory === "grooming" ? "contained" : "text"}
+                      onClick={() => setPackageCategory("grooming")}
+                      sx={{
+                        fontSize: "0.72rem",
+                        py: 0.4,
+                        px: 1.25,
+                        minWidth: "auto",
+                        borderRadius: 1.5,
+                        textTransform: "none",
+                        fontWeight: 700,
+                        boxShadow: "none",
+                        color: packageCategory === "grooming" ? "white" : "text.secondary",
+                        "&:hover": { boxShadow: "none" },
+                      }}
+                    >
+                      Banho & Tosa ({packages.length})
+                    </Button>
+                    <Button
+                      size="small"
+                      variant={packageCategory === "daycare" ? "contained" : "text"}
+                      onClick={() => setPackageCategory("daycare")}
+                      sx={{
+                        fontSize: "0.72rem",
+                        py: 0.4,
+                        px: 1.25,
+                        minWidth: "auto",
+                        borderRadius: 1.5,
+                        textTransform: "none",
+                        fontWeight: 700,
+                        boxShadow: "none",
+                        color: packageCategory === "daycare" ? "white" : "text.secondary",
+                        "&:hover": { boxShadow: "none" },
+                      }}
+                    >
+                      Creche / Hotel ({daycarePackages.length})
+                    </Button>
+                  </Box>
+
+                  {packageCategory === "grooming" && hasClientWithPets && (
                     <Chip
                       label={showAllPackages ? `Todos (${packages.length})` : `Compatíveis (${packages.length})`}
                       size="small"
@@ -1026,8 +1325,9 @@ export default function POSCatalogPanel({
                     />
                   )}
                 </Box>
+
                 <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-                  {hasClientWithPets && onToggleShowAllPackages && (
+                  {packageCategory === "grooming" && hasClientWithPets && onToggleShowAllPackages && (
                     <Button
                       size="small"
                       variant={showAllPackages ? "contained" : "outlined"}
@@ -1061,7 +1361,7 @@ export default function POSCatalogPanel({
                 </Box>
               </Box>
 
-              {hasClientWithPets && (
+              {packageCategory === "grooming" && hasClientWithPets && (
                 <Box
                   sx={{
                     px: 1.5,
@@ -1092,253 +1392,433 @@ export default function POSCatalogPanel({
               )}
             </Box>
 
-            <Grid container spacing={viewMode === "grid" ? 2 : 1}>
-              {packages.slice(0, productLimit).map((pkg) => {
-                const compatiblePets = hasClientWithPets
-                  ? getCompatiblePetsForPackage(pkg, activeClientPets, services)
-                  : [];
-                const isCompatible = !hasClientWithPets || compatiblePets.length > 0;
+            {packageCategory === "grooming" ? (
+              packages.length > 0 ? (
+                <Grid container spacing={viewMode === "grid" ? 2 : 1}>
+                  {packages.slice(0, productLimit).map((pkg) => {
+                    const compatiblePets = hasClientWithPets
+                      ? getCompatiblePetsForPackage(pkg, activeClientPets, services)
+                      : [];
+                    const isCompatible = !hasClientWithPets || compatiblePets.length > 0;
 
-                return (
-                  <Grid
-                    size={viewMode === "grid" ? { xs: 6, sm: 6, md: 6, lg: 4, xl: 3 } : { xs: 12 }}
-                    key={`pkg-${pkg.id}`}
-                  >
-                    {viewMode === "grid" ? (
-                      <Paper
-                        elevation={0}
-                        onClick={() => onAddItem(pkg, "package")}
-                        sx={{
-                          p: 2,
-                          borderRadius: 3,
-                          cursor: "pointer",
-                          height: "100%",
-                          display: "flex",
-                          flexDirection: "column",
-                          position: "relative",
-                          transition: "all 0.2s ease-in-out",
-                          border: isCompatible ? "1px solid" : "1px dashed",
-                          borderColor: isCompatible ? "divider" : alpha("#d32f2f", 0.4),
-                          bgcolor: "background.paper",
-                          opacity: isCompatible ? 1 : 0.78,
-                          "&:hover": {
-                            borderColor: isCompatible ? "primary.main" : "error.main",
-                            opacity: 1,
-                            "& .add-btn-p": { bgcolor: isCompatible ? "primary.main" : "error.main", color: "white" },
-                          },
-                        }}
+                    return (
+                      <Grid
+                        size={viewMode === "grid" ? { xs: 6, sm: 6, md: 6, lg: 4, xl: 3 } : { xs: 12 }}
+                        key={`pkg-${pkg.id}`}
                       >
-                        <Box sx={{ mb: 1.5, display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+                        {viewMode === "grid" ? (
+                          <Paper
+                            elevation={0}
+                            onClick={() => onAddItem(pkg, "package")}
+                            sx={{
+                              p: 2,
+                              borderRadius: 3,
+                              cursor: "pointer",
+                              height: "100%",
+                              display: "flex",
+                              flexDirection: "column",
+                              position: "relative",
+                              transition: "all 0.2s ease-in-out",
+                              border: isCompatible ? "1px solid" : "1px dashed",
+                              borderColor: isCompatible ? "divider" : alpha("#d32f2f", 0.4),
+                              bgcolor: "background.paper",
+                              opacity: isCompatible ? 1 : 0.78,
+                              "&:hover": {
+                                borderColor: isCompatible ? "primary.main" : "error.main",
+                                opacity: 1,
+                                "& .add-btn-p": { bgcolor: isCompatible ? "primary.main" : "error.main", color: "white" },
+                              },
+                            }}
+                          >
+                            <Box sx={{ mb: 1.5, display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+                              <Box
+                                sx={{
+                                  width: 36,
+                                  height: 36,
+                                  borderRadius: 1.5,
+                                  bgcolor: isCompatible ? alpha("#ff9800", 0.08) : alpha("#d32f2f", 0.08),
+                                  display: "flex",
+                                  alignItems: "center",
+                                  justifyContent: "center",
+                                  color: isCompatible ? "#ff9800" : "#d32f2f",
+                                }}
+                              >
+                                <ShoppingBag size={18} />
+                              </Box>
+                              <Chip
+                                label="PACOTE"
+                                size="small"
+                                sx={{
+                                  fontSize: "0.65rem",
+                                  fontWeight: 900,
+                                  bgcolor: alpha("#ff9800", 0.1),
+                                  color: "#ff9800",
+                                  border: "none",
+                                }}
+                              />
+                            </Box>
+
+                            <Typography variant="body2" sx={{ fontWeight: 700, mb: 0.5, color: "text.primary" }}>
+                              {pkg.name}
+                            </Typography>
+
+                            {/* Pet compatibility indicator */}
+                            {hasClientWithPets && (
+                              <Box sx={{ mb: 1, display: "flex", flexWrap: "wrap", gap: 0.5 }}>
+                                {isCompatible ? (
+                                  <Chip
+                                    label={`✓ Compatível: ${compatiblePets.map((p) => p.name).join(", ")}`}
+                                    size="small"
+                                    sx={{
+                                      fontSize: "0.6rem",
+                                      height: 18,
+                                      bgcolor: alpha("#2e7d32", 0.08),
+                                      color: "#2e7d32",
+                                      border: "1px solid",
+                                      borderColor: alpha("#2e7d32", 0.2),
+                                      fontWeight: 700,
+                                    }}
+                                  />
+                                ) : (
+                                  <Chip
+                                    label="Incompatível"
+                                    size="small"
+                                    sx={{
+                                      fontSize: "0.6rem",
+                                      height: 18,
+                                      bgcolor: alpha("#d32f2f", 0.08),
+                                      color: "#d32f2f",
+                                      border: "1px solid",
+                                      borderColor: alpha("#d32f2f", 0.25),
+                                      fontWeight: 700,
+                                    }}
+                                  />
+                                )}
+                              </Box>
+                            )}
+
+                            <Typography
+                              variant="caption"
+                              color="text.primary"
+                              sx={{
+                                mb: 2,
+                                flexGrow: 1,
+                                display: "-webkit-box",
+                                WebkitLineClamp: 2,
+                                WebkitBoxOrient: "vertical",
+                                overflow: "hidden",
+                              }}
+                            >
+                              {pkg.description || "Combo promocional"}
+                            </Typography>
+
+                            <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", mt: "auto" }}>
+                              <Typography variant="subtitle2" sx={{ fontWeight: 800, color: isCompatible ? "primary.main" : "text.primary" }}>
+                                R$ {((pkg.price_cents || 0) / 100).toFixed(2)}
+                              </Typography>
+                              <IconButton
+                                size="small"
+                                className="add-btn-p"
+                                sx={{
+                                  transition: "all 0.2s",
+                                  bgcolor: alpha("#1976d2", 0.04),
+                                }}
+                              >
+                                <Plus size={18} />
+                              </IconButton>
+                            </Box>
+                          </Paper>
+                        ) : (
+                          <Paper
+                            elevation={0}
+                            onClick={() => onAddItem(pkg, "package")}
+                            sx={{
+                              p: 1.5,
+                              borderRadius: 2,
+                              cursor: "pointer",
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 2,
+                              border: isCompatible ? "1px solid" : "1px dashed",
+                              borderColor: isCompatible ? "divider" : alpha("#d32f2f", 0.35),
+                              bgcolor: "background.paper",
+                              opacity: isCompatible ? 1 : 0.78,
+                              "&:hover": {
+                                borderColor: isCompatible ? "primary.main" : "error.main",
+                                opacity: 1,
+                                boxShadow: "0 4px 12px rgba(0,0,0,0.05)",
+                              },
+                            }}
+                          >
+                            <Box
+                              sx={{
+                                width: 32,
+                                height: 32,
+                                borderRadius: 1,
+                                bgcolor: isCompatible ? alpha("#ff9800", 0.08) : alpha("#d32f2f", 0.08),
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                                color: isCompatible ? "#ff9800" : "#d32f2f",
+                                flexShrink: 0,
+                              }}
+                            >
+                              <ShoppingBag size={18} />
+                            </Box>
+
+                            <Box sx={{ flexGrow: 1, minWidth: 0 }}>
+                              <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+                                <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                                  {pkg.name}
+                                </Typography>
+                                {hasClientWithPets && (
+                                  isCompatible ? (
+                                    <Chip
+                                      label={`✓ ${compatiblePets.map((p) => p.name).join(", ")}`}
+                                      size="small"
+                                      sx={{
+                                        fontSize: "0.55rem",
+                                        height: 16,
+                                        bgcolor: alpha("#2e7d32", 0.08),
+                                        color: "#2e7d32",
+                                        border: "1px solid",
+                                        borderColor: alpha("#2e7d32", 0.2),
+                                        fontWeight: 700,
+                                      }}
+                                    />
+                                  ) : (
+                                    <Chip
+                                      label="Incompatível"
+                                      size="small"
+                                      sx={{
+                                        fontSize: "0.55rem",
+                                        height: 16,
+                                        bgcolor: alpha("#d32f2f", 0.08),
+                                        color: "#d32f2f",
+                                        fontWeight: 700,
+                                      }}
+                                    />
+                                  )
+                                )}
+                              </Box>
+                              {pkg.description && (
+                                <Typography variant="caption" color="text.secondary" sx={{ display: "block", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                                  {pkg.description}
+                                </Typography>
+                              )}
+                            </Box>
+
+                            <Typography variant="body2" sx={{ fontWeight: 800, color: isCompatible ? "primary.main" : "text.primary", minWidth: 80, textAlign: "right" }}>
+                              R$ {((pkg.price_cents || 0) / 100).toFixed(2)}
+                            </Typography>
+                            <IconButton size="small" color={isCompatible ? "primary" : "default"}>
+                              <Plus size={18} />
+                            </IconButton>
+                          </Paper>
+                        )}
+                      </Grid>
+                    );
+                  })}
+                </Grid>
+              ) : hasClientWithPets && !showAllPackages && (totalPackagesCount || 0) > 0 ? (
+                <Paper elevation={0} sx={{ p: 4, textAlign: "center", border: "1px dashed", borderColor: "divider", borderRadius: 3, bgcolor: "background.paper" }}>
+                  <ShoppingBag size={44} style={{ opacity: 0.3, marginBottom: 12, color: "#ff9800" }} />
+                  <Typography variant="subtitle1" sx={{ fontWeight: 800, color: "text.primary" }}>
+                    Nenhum pacote compatível com os pets de {selectedClient?.name}
+                  </Typography>
+                  <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5, mb: 2.5 }}>
+                    Os pets cadastrados ({activeClientPets.map((p) => `${p.name}${p.size ? ` (${p.size})` : ""}`).join(", ")}) não possuem compatibilidade com os pacotes ativos.
+                  </Typography>
+                  {onToggleShowAllPackages && (
+                    <Button variant="contained" size="small" onClick={onToggleShowAllPackages}>
+                      Mostrar todos os {totalPackagesCount} pacotes
+                    </Button>
+                  )}
+                </Paper>
+              ) : (
+                <Box sx={{ textAlign: "center", mt: 10 }}>
+                  <Filter size={64} style={{ opacity: 0.2, marginBottom: 16 }} />
+                  <Typography variant="h6" color="text.primary">Nenhum pacote encontrado</Typography>
+                  <Typography variant="body2" color="text.primary">Tente mudar sua busca</Typography>
+                </Box>
+              )
+            ) : daycarePackages.length > 0 ? (
+              <Grid container spacing={viewMode === "grid" ? 2 : 1}>
+                {daycarePackages.slice(0, productLimit).map((pkg) => {
+                  const detailLabel = pkg.is_monthly
+                    ? `Mensalidade • ${pkg.frequency || 1}x na semana`
+                    : `${pkg.days_quantity || 1} diária(s)${pkg.validity_days ? ` • Validade: ${pkg.validity_days} dias` : ""}`;
+                  const chipLabel = pkg.is_monthly
+                    ? `${pkg.frequency || 1}X / SEMANA`
+                    : `${pkg.days_quantity || 1} DIÁRIAS`;
+
+                  return (
+                    <Grid
+                      size={viewMode === "grid" ? { xs: 6, sm: 6, md: 6, lg: 4, xl: 3 } : { xs: 12 }}
+                      key={`daycare-pkg-${pkg.id}`}
+                    >
+                      {viewMode === "grid" ? (
+                        <Paper
+                          elevation={0}
+                          onClick={() => onAddItem({ ...pkg, is_daycare_package: true }, "package")}
+                          sx={{
+                            p: 2,
+                            borderRadius: 3,
+                            cursor: "pointer",
+                            height: "100%",
+                            display: "flex",
+                            flexDirection: "column",
+                            position: "relative",
+                            transition: "all 0.2s ease-in-out",
+                            border: "1px solid",
+                            borderColor: "divider",
+                            bgcolor: "background.paper",
+                            "&:hover": {
+                              borderColor: "primary.main",
+                              "& .add-btn-p": { bgcolor: "primary.main", color: "white" },
+                            },
+                          }}
+                        >
+                          <Box sx={{ mb: 1.5, display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+                            <Box
+                              sx={{
+                                width: 36,
+                                height: 36,
+                                borderRadius: 1.5,
+                                bgcolor: alpha("#ff9800", 0.08),
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                                color: "#ff9800",
+                              }}
+                            >
+                              <ShoppingBag size={18} />
+                            </Box>
+                            <Chip
+                              label={chipLabel}
+                              size="small"
+                              sx={{
+                                fontSize: "0.65rem",
+                                fontWeight: 900,
+                                bgcolor: alpha("#ff9800", 0.1),
+                                color: "#ff9800",
+                                border: "none",
+                              }}
+                            />
+                          </Box>
+
+                          <Typography variant="body2" sx={{ fontWeight: 700, mb: 0.5, color: "text.primary" }}>
+                            {pkg.name}
+                          </Typography>
+
+                          <Typography
+                            variant="caption"
+                            color="text.secondary"
+                            sx={{
+                              mb: 2,
+                              flexGrow: 1,
+                              display: "-webkit-box",
+                              WebkitLineClamp: 2,
+                              WebkitBoxOrient: "vertical",
+                              overflow: "hidden",
+                            }}
+                          >
+                            {detailLabel}
+                          </Typography>
+
+                          <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", mt: "auto" }}>
+                            <Typography variant="subtitle2" sx={{ fontWeight: 800, color: "primary.main" }}>
+                              R$ {((pkg.price_cents || 0) / 100).toFixed(2)}
+                            </Typography>
+                            <IconButton
+                              size="small"
+                              className="add-btn-p"
+                              sx={{
+                                transition: "all 0.2s",
+                                bgcolor: alpha("#1976d2", 0.04),
+                              }}
+                            >
+                              <Plus size={18} />
+                            </IconButton>
+                          </Box>
+                        </Paper>
+                      ) : (
+                        <Paper
+                          elevation={0}
+                          onClick={() => onAddItem({ ...pkg, is_daycare_package: true }, "package")}
+                          sx={{
+                            p: 1.5,
+                            borderRadius: 2,
+                            cursor: "pointer",
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 2,
+                            border: "1px solid",
+                            borderColor: "divider",
+                            bgcolor: "background.paper",
+                            "&:hover": {
+                              borderColor: "primary.main",
+                              boxShadow: "0 4px 12px rgba(0,0,0,0.05)",
+                            },
+                          }}
+                        >
                           <Box
                             sx={{
-                              width: 36,
-                              height: 36,
-                              borderRadius: 1.5,
-                              bgcolor: isCompatible ? alpha("#ff9800", 0.08) : alpha("#d32f2f", 0.08),
+                              width: 32,
+                              height: 32,
+                              borderRadius: 1,
+                              bgcolor: alpha("#ff9800", 0.08),
                               display: "flex",
                               alignItems: "center",
                               justifyContent: "center",
-                              color: isCompatible ? "#ff9800" : "#d32f2f",
+                              color: "#ff9800",
+                              flexShrink: 0,
                             }}
                           >
                             <ShoppingBag size={18} />
                           </Box>
-                          <Chip
-                            label="PACOTE"
-                            size="small"
-                            sx={{
-                              fontSize: "0.65rem",
-                              fontWeight: 900,
-                              bgcolor: alpha("#ff9800", 0.1),
-                              color: "#ff9800",
-                              border: "none",
-                            }}
-                          />
-                        </Box>
 
-                        <Typography variant="body2" sx={{ fontWeight: 700, mb: 0.5, color: "text.primary" }}>
-                          {pkg.name}
-                        </Typography>
-
-                        {/* Pet compatibility indicator */}
-                        {hasClientWithPets && (
-                          <Box sx={{ mb: 1, display: "flex", flexWrap: "wrap", gap: 0.5 }}>
-                            {isCompatible ? (
+                          <Box sx={{ flexGrow: 1, minWidth: 0 }}>
+                            <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+                              <Typography variant="body2" sx={{ fontWeight: 700 }}>
+                                {pkg.name}
+                              </Typography>
                               <Chip
-                                label={`✓ Compatível: ${compatiblePets.map((p) => p.name).join(", ")}`}
+                                label={chipLabel}
                                 size="small"
                                 sx={{
-                                  fontSize: "0.6rem",
-                                  height: 18,
-                                  bgcolor: alpha("#2e7d32", 0.08),
-                                  color: "#2e7d32",
-                                  border: "1px solid",
-                                  borderColor: alpha("#2e7d32", 0.2),
-                                  fontWeight: 700,
+                                  fontSize: "0.55rem",
+                                  height: 16,
+                                  bgcolor: alpha("#ff9800", 0.1),
+                                  color: "#ff9800",
+                                  fontWeight: 800,
                                 }}
                               />
-                            ) : (
-                              <Chip
-                                label="Incompatível"
-                                size="small"
-                                sx={{
-                                  fontSize: "0.6rem",
-                                  height: 18,
-                                  bgcolor: alpha("#d32f2f", 0.08),
-                                  color: "#d32f2f",
-                                  border: "1px solid",
-                                  borderColor: alpha("#d32f2f", 0.25),
-                                  fontWeight: 700,
-                                }}
-                              />
-                            )}
+                            </Box>
+                            <Typography variant="caption" color="text.secondary" sx={{ display: "block", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                              {detailLabel}
+                            </Typography>
                           </Box>
-                        )}
 
-                        <Typography
-                          variant="caption"
-                          color="text.primary"
-                          sx={{
-                            mb: 2,
-                            flexGrow: 1,
-                            display: "-webkit-box",
-                            WebkitLineClamp: 2,
-                            WebkitBoxOrient: "vertical",
-                            overflow: "hidden",
-                          }}
-                        >
-                          {pkg.description || "Combo promocional"}
-                        </Typography>
-
-                        <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", mt: "auto" }}>
-                          <Typography variant="subtitle2" sx={{ fontWeight: 800, color: isCompatible ? "primary.main" : "text.primary" }}>
+                          <Typography variant="body2" sx={{ fontWeight: 800, color: "primary.main", minWidth: 80, textAlign: "right" }}>
                             R$ {((pkg.price_cents || 0) / 100).toFixed(2)}
                           </Typography>
-                          <IconButton
-                            size="small"
-                            className="add-btn-p"
-                            sx={{
-                              transition: "all 0.2s",
-                              bgcolor: alpha("#1976d2", 0.04),
-                            }}
-                          >
+                          <IconButton size="small" color="primary">
                             <Plus size={18} />
                           </IconButton>
-                        </Box>
-                      </Paper>
-                    ) : (
-                      <Paper
-                        elevation={0}
-                        onClick={() => onAddItem(pkg, "package")}
-                        sx={{
-                          p: 1.5,
-                          borderRadius: 2,
-                          cursor: "pointer",
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 2,
-                          border: isCompatible ? "1px solid" : "1px dashed",
-                          borderColor: isCompatible ? "divider" : alpha("#d32f2f", 0.35),
-                          bgcolor: "background.paper",
-                          opacity: isCompatible ? 1 : 0.78,
-                          "&:hover": {
-                            borderColor: isCompatible ? "primary.main" : "error.main",
-                            opacity: 1,
-                            boxShadow: "0 4px 12px rgba(0,0,0,0.05)",
-                          },
-                        }}
-                      >
-                        <Box
-                          sx={{
-                            width: 32,
-                            height: 32,
-                            borderRadius: 1,
-                            bgcolor: isCompatible ? alpha("#ff9800", 0.08) : alpha("#d32f2f", 0.08),
-                            display: "flex",
-                            alignItems: "center",
-                            justifyContent: "center",
-                            color: isCompatible ? "#ff9800" : "#d32f2f",
-                            flexShrink: 0,
-                          }}
-                        >
-                          <ShoppingBag size={18} />
-                        </Box>
-
-                        <Box sx={{ flexGrow: 1, minWidth: 0 }}>
-                          <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
-                            <Typography variant="body2" sx={{ fontWeight: 700 }}>
-                              {pkg.name}
-                            </Typography>
-                            {hasClientWithPets && (
-                              isCompatible ? (
-                                <Chip
-                                  label={`✓ ${compatiblePets.map((p) => p.name).join(", ")}`}
-                                  size="small"
-                                  sx={{
-                                    fontSize: "0.55rem",
-                                    height: 16,
-                                    bgcolor: alpha("#2e7d32", 0.08),
-                                    color: "#2e7d32",
-                                    border: "1px solid",
-                                    borderColor: alpha("#2e7d32", 0.2),
-                                    fontWeight: 700,
-                                  }}
-                                />
-                              ) : (
-                                <Chip
-                                  label="Incompatível"
-                                  size="small"
-                                  sx={{
-                                    fontSize: "0.55rem",
-                                    height: 16,
-                                    bgcolor: alpha("#d32f2f", 0.08),
-                                    color: "#d32f2f",
-                                    fontWeight: 700,
-                                  }}
-                                />
-                              )
-                            )}
-                          </Box>
-                          {pkg.description && (
-                            <Typography variant="caption" color="text.secondary" sx={{ display: "block", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-                              {pkg.description}
-                            </Typography>
-                          )}
-                        </Box>
-
-                        <Typography variant="body2" sx={{ fontWeight: 800, color: isCompatible ? "primary.main" : "text.primary", minWidth: 80, textAlign: "right" }}>
-                          R$ {((pkg.price_cents || 0) / 100).toFixed(2)}
-                        </Typography>
-                        <IconButton size="small" color={isCompatible ? "primary" : "default"}>
-                          <Plus size={18} />
-                        </IconButton>
-                      </Paper>
-                    )}
-                  </Grid>
-                );
-              })}
-            </Grid>
-          </Box>
-        ) : hasClientWithPets && !showAllPackages && (totalPackagesCount || 0) > 0 ? (
-          <Paper elevation={0} sx={{ p: 4, textAlign: "center", border: "1px dashed", borderColor: "divider", borderRadius: 3, bgcolor: "background.paper" }}>
-            <ShoppingBag size={44} style={{ opacity: 0.3, marginBottom: 12, color: "#ff9800" }} />
-            <Typography variant="subtitle1" sx={{ fontWeight: 800, color: "text.primary" }}>
-              Nenhum pacote compatível com os pets de {selectedClient?.name}
-            </Typography>
-            <Typography variant="body2" sx={{ color: "text.secondary", mt: 0.5, mb: 2.5 }}>
-              Os pets cadastrados ({activeClientPets.map((p) => `${p.name}${p.size ? ` (${p.size})` : ""}`).join(", ")}) não possuem compatibilidade com os pacotes ativos.
-            </Typography>
-            {onToggleShowAllPackages && (
-              <Button variant="contained" size="small" onClick={onToggleShowAllPackages}>
-                Mostrar todos os {totalPackagesCount} pacotes
-              </Button>
+                        </Paper>
+                      )}
+                    </Grid>
+                  );
+                })}
+              </Grid>
+            ) : (
+              <Box sx={{ textAlign: "center", mt: 10 }}>
+                <Filter size={64} style={{ opacity: 0.2, marginBottom: 16 }} />
+                <Typography variant="h6" color="text.primary">Nenhum pacote de creche encontrado</Typography>
+                <Typography variant="body2" color="text.primary">Tente mudar sua busca ou cadastre um pacote no módulo de Creche</Typography>
+              </Box>
             )}
-          </Paper>
-        ) : (
-          <Box sx={{ textAlign: "center", mt: 10 }}>
-            <Filter size={64} style={{ opacity: 0.2, marginBottom: 16 }} />
-            <Typography variant="h6" color="text.primary">Nenhum pacote encontrado</Typography>
-            <Typography variant="body2" color="text.primary">Tente mudar sua busca</Typography>
           </Box>
         )
       )}

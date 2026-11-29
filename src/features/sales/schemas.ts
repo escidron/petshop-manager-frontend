@@ -4,6 +4,7 @@ import type { Pet } from "../pets/types";
 import type { Product } from "../products/types";
 import type { Service } from "../tenant_services/types";
 import type { Package } from "../packages/types";
+import type { DaycarePackage } from "../daycare/types";
 import type { Appointment } from "../appointments/types";
 import type { ClientPackage } from "../client_packages/types";
 
@@ -24,6 +25,9 @@ export const SaleItemSchema = z.object({
   cancel_reason: z.string().nullable().optional(),
   canceled_at: z.string().nullable().optional(),
   max_stock: z.number().optional(),
+  daycare_package_id: z.number().nullable().optional(),
+  daycare_start_date: z.string().nullable().optional(),
+  daycare_weekdays: z.array(z.number()).nullable().optional(),
 });
 
 export const SalePaymentSchema = z.object({
@@ -103,6 +107,9 @@ export interface ComandaItem {
   appointment_id?: number | null;
   appointment_date?: string | null;
   status?: string;
+  daycare_package_id?: number | null;
+  daycare_start_date?: string | null;
+  daycare_weekdays?: number[] | null;
 }
 
 export interface Comanda {
@@ -135,6 +142,7 @@ export interface POSStartupResponse {
   products: Product[];
   services: Service[];
   packages: Package[];
+  daycare_packages?: DaycarePackage[];
   clients: Client[];
   appointments: Appointment[];
   pets: Pet[];

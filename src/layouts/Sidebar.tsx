@@ -6,6 +6,7 @@ import { useNavigate } from "react-router-dom";
 import SidebarItem, { type SidebarItemConfig } from "./SidebarItem";
 import {
   Home,
+  HouseHeart,
   Users,
   PawPrint,
   ClipboardList,
@@ -31,10 +32,17 @@ const menuSections: { title: string; items: SidebarItemConfig[] }[] = [
     items: [
       {
         id: "home",
-        label: "Início",
+        label: "Banho & Tosa",
         icon: <Home size={20} />,
         path: "/dashboard",
         module: "dashboard",
+      },
+      {
+        id: "daycare",
+        label: "Creche",
+        icon: <HouseHeart size={20} />,
+        path: "/creche",
+        module: "daycare",
       },
     ],
   },

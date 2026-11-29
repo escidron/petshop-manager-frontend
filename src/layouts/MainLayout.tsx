@@ -17,6 +17,7 @@ import {
   User,
   ChevronDown,
   Home,
+  HouseHeart,
   ShoppingCart,
   Users,
   PawPrint,
@@ -53,10 +54,17 @@ interface TopNavItem {
 const topNavItems: TopNavItem[] = [
   {
     id: "home",
-    label: "Início",
+    label: "Banho & Tosa",
     icon: Home,
     path: "/dashboard",
     module: "dashboard",
+  },
+  {
+    id: "daycare",
+    label: "Creche",
+    icon: HouseHeart,
+    path: "/creche",
+    module: "daycare",
   },
   {
     id: "pos",
