@@ -859,6 +859,11 @@ export default function DaycareModal({
       }
 
       queryClient.invalidateQueries({ queryKey: ["daycare"] });
+      queryClient.invalidateQueries({ queryKey: ["open-comandas"] });
+      queryClient.invalidateQueries({ queryKey: ["open-invoices"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard-startup"] });
+      queryClient.invalidateQueries({ queryKey: ["pos-startup"] });
+      queryClient.invalidateQueries({ queryKey: ["pos-client"] });
       onSuccess();
       onClose();
     } catch (err: any) {

@@ -169,6 +169,9 @@ export default function POSInterface() {
     quantity?: number;
     unit?: string;
     is_daycare_package?: boolean;
+    is_monthly?: boolean;
+    frequency?: number | null;
+    days_quantity?: number | null;
   } | null>(null);
   const [pendingPackagePetIds, setPendingPackagePetIds] = useState<number[]>([]);
 
@@ -223,6 +226,7 @@ export default function POSInterface() {
   const clients = startupData?.clients || [];
   const allPets = startupData?.pets || [];
   const allAppointments = startupData?.appointments || [];
+  const openComandas = startupData?.open_comandas || [];
 
   // Client Specific Data
   const clientPets = clientDetailsData?.client_pets || [];
@@ -260,6 +264,35 @@ export default function POSInterface() {
       return clientMatch || petMatch || serviceMatch;
     });
   }, [pendingAppointments, searchTerm]);
+
+  const pendingDaycareComandas = useMemo(() => {
+    const pending = openComandas.filter((cmd) => {
+      if (cmd.status && cmd.status !== "open") return false;
+      const activeItems = (cmd.items || []).filter((i) => !i.status || i.status === "active");
+      return activeItems.some((i) => i.name?.toLowerCase().includes("creche"));
+    });
+    const now = dayjs();
+    return [...pending].sort((a, b) => {
+      const aDate = a.updated_at || a.created_at;
+      const bDate = b.updated_at || b.created_at;
+      const aIsToday = dayjs(aDate).isSame(now, "day");
+      const bIsToday = dayjs(bDate).isSame(now, "day");
+      if (aIsToday && !bIsToday) return -1;
+      if (!aIsToday && bIsToday) return 1;
+      return dayjs(bDate).valueOf() - dayjs(aDate).valueOf();
+    });
+  }, [openComandas]);
+
+  const filteredDaycareComandas = useMemo(() => {
+    if (!searchTerm) return pendingDaycareComandas;
+    const term = searchTerm.toLowerCase();
+    return pendingDaycareComandas.filter((cmd) => {
+      const clientMatch = cmd.client?.name?.toLowerCase().includes(term);
+      const petMatch = (cmd.client?.pets || []).some((p) => p.name.toLowerCase().includes(term));
+      const itemMatch = (cmd.items || []).some((i) => i.name?.toLowerCase().includes(term));
+      return clientMatch || petMatch || itemMatch;
+    });
+  }, [pendingDaycareComandas, searchTerm]);
 
   const cartTotal = cart.reduce((acc, item) => acc + item.subtotal, 0);
   const maxDiscountPercentage = tenant?.max_discount_percentage ?? 100;
@@ -691,7 +724,8 @@ export default function POSInterface() {
     item: { id: number; name: string; price_cents?: number; price?: number; quantity?: number; unit?: string },
     type: "product" | "service" | "package",
     petIds?: number[],
-    petNames?: string[]
+    petNames?: string[],
+    extraFields?: Partial<SaleItem>
   ) => {
     const rawCents =
       typeof item.price_cents === "number"
@@ -761,12 +795,24 @@ export default function POSInterface() {
         subtotal: price,
         pet_ids: petIds,
         unit: "UN",
+        ...extraFields,
       }]);
     }
   };
 
   const handleAddItem = (
-    item: { id: number; name: string; price_cents?: number; price?: number; quantity?: number; unit?: string; is_daycare_package?: boolean },
+    item: {
+      id: number;
+      name: string;
+      price_cents?: number;
+      price?: number;
+      quantity?: number;
+      unit?: string;
+      is_daycare_package?: boolean;
+      is_monthly?: boolean;
+      frequency?: number | null;
+      days_quantity?: number | null;
+    },
     type: "product" | "service" | "package"
   ) => {
     if (type === "package") {
@@ -780,21 +826,29 @@ export default function POSInterface() {
     addItemToCart(item, type);
   };
 
-  const handlePetsSelected = () => {
+  const handlePetsSelected = (daycareSchedule?: { startDate: string; weekdays: number[] }) => {
     if (!pendingPackageItem || pendingPackagePetIds.length === 0) return;
     const selectedPets = clientPets.filter((p) => pendingPackagePetIds.includes(p.id));
     if (pendingPackageItem.is_daycare_package) {
       const petNamesStr = selectedPets.map((p) => p.name).join(", ");
+      const startSuffix = daycareSchedule?.startDate
+        ? ` (Início: ${dayjs(daycareSchedule.startDate).format("DD/MM")})`
+        : "";
       addItemToCart(
         {
           ...pendingPackageItem,
           name: petNamesStr
-            ? `Pacote Creche (${pendingPackageItem.name}) - ${petNamesStr}`
-            : `Pacote Creche (${pendingPackageItem.name})`,
+            ? `Pacote Creche (${pendingPackageItem.name}) - ${petNamesStr}${startSuffix}`
+            : `Pacote Creche (${pendingPackageItem.name})${startSuffix}`,
         },
         "service",
         selectedPets.map((p) => p.id),
-        selectedPets.map((p) => p.name)
+        selectedPets.map((p) => p.name),
+        {
+          daycare_package_id: pendingPackageItem.id,
+          daycare_start_date: daycareSchedule?.startDate || null,
+          daycare_weekdays: daycareSchedule?.weekdays || null,
+        }
       );
     } else {
       addItemToCart(pendingPackageItem, "package", selectedPets.map((p) => p.id), selectedPets.map((p) => p.name));
@@ -1506,8 +1560,10 @@ export default function POSInterface() {
               packages={filteredPackages as any}
               daycarePackages={filteredDaycarePackages}
               appointments={filteredAppointments}
+              daycareComandas={filteredDaycareComandas}
               getAppointmentPrice={getAppointmentPrice}
               onPullAppointment={handlePullAppointment}
+              onPullComanda={handlePullComanda}
               lowStockProducts={lowStockProducts}
               lowStockExpanded={lowStockExpanded}
               onTabChange={setCatalogTab}
@@ -1769,6 +1825,10 @@ export default function POSInterface() {
             endSession();
             queryClient.invalidateQueries({ queryKey: ["day-sales"] });
             queryClient.invalidateQueries({ queryKey: ["sales"] });
+            queryClient.invalidateQueries({ queryKey: ["daycare"] });
+            queryClient.invalidateQueries({ queryKey: ["open-comandas"] });
+            queryClient.invalidateQueries({ queryKey: ["open-invoices"] });
+            queryClient.invalidateQueries({ queryKey: ["pos-startup"] });
             refetchDaySales();
             if (sale) {
               setCompletedSaleForReceipt(sale);

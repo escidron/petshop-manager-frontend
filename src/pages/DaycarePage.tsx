@@ -336,8 +336,11 @@ export default function DaycarePage() {
   const refreshData = () => {
     queryClient.invalidateQueries({ queryKey: ["daycare"] });
     queryClient.invalidateQueries({ queryKey: ["clientPackages"] });
-    queryClient.invalidateQueries({ queryKey: ["pos-startup"] });
+    queryClient.invalidateQueries({ queryKey: ["open-comandas"] });
     queryClient.invalidateQueries({ queryKey: ["open-invoices"] });
+    queryClient.invalidateQueries({ queryKey: ["dashboard-startup"] });
+    queryClient.invalidateQueries({ queryKey: ["pos-startup"] });
+    queryClient.invalidateQueries({ queryKey: ["pos-client"] });
   };
 
   const handleDateChange = (newDate: Dayjs) => {

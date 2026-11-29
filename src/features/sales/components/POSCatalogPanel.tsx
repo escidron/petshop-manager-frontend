@@ -38,6 +38,7 @@ import type { Service } from "../../tenant_services/types";
 import type { Product } from "../../products/types";
 import type { Package } from "../../packages/types";
 import type { DaycarePackage } from "../../daycare/types";
+import type { Comanda } from "../schemas";
 import { getCompatiblePetsForPackage, getCompatiblePetsForService } from "../../../utils/serviceMatcher";
 import { Button } from "../../../components/Button/Button";
 import ProductPhotosPreviewModal from "../../products/ProductPhotosPreviewModal";
@@ -54,8 +55,10 @@ interface POSCatalogPanelProps {
   packages: Package[];
   daycarePackages?: DaycarePackage[];
   appointments?: Appointment[];
+  daycareComandas?: Comanda[];
   getAppointmentPrice?: (apt: Appointment) => number;
   onPullAppointment?: (apt: Appointment) => void;
+  onPullComanda?: (comanda: Comanda) => void;
   onTabChange: (tab: CatalogTab) => void;
   onSearchChange: (term: string) => void;
   onViewModeChange: (mode: "grid" | "list") => void;
@@ -186,8 +189,10 @@ export default function POSCatalogPanel({
   onViewModeChange,
   onAddItem,
   appointments = [],
+  daycareComandas = [],
   getAppointmentPrice,
   onPullAppointment,
+  onPullComanda,
   lowStockProducts,
   lowStockExpanded,
   onLowStockToggle,
@@ -205,6 +210,7 @@ export default function POSCatalogPanel({
   const [productLimit, setProductLimit] = useState(24);
   const [previewProduct, setPreviewProduct] = useState<Product | null>(null);
   const [packageCategory, setPackageCategory] = useState<"grooming" | "daycare">("grooming");
+  const [appointmentCategory, setAppointmentCategory] = useState<"grooming" | "daycare">("grooming");
 
   const activeClientPets = clientPets.filter((p) => !p.is_deceased);
   const hasClientWithPets = Boolean(selectedClient && activeClientPets.length > 0);
@@ -603,19 +609,250 @@ export default function POSCatalogPanel({
       {activeTab === "appointments" && (
         isLoading ? (
           <POSSkeleton viewMode="list" />
-        ) : appointments.length === 0 ? (
-          <Paper elevation={0} sx={{ p: 4, textAlign: "center", border: "1px solid", borderColor: "divider", borderRadius: 3, bgcolor: "background.paper" }}>
-            <Calendar size={36} style={{ opacity: 0.2, marginBottom: 8 }} />
-            <Typography variant="body1" sx={{ fontWeight: 600, color: "text.primary" }}>
-              {searchTerm ? "Nenhum resultado encontrado" : "Nenhuma pendência"}
-            </Typography>
-            <Typography variant="body2" sx={{ color: "text.primary", mt: 0.5 }}>
-              {searchTerm ? "Tente buscar por outro nome" : "Agendamentos finalizados aparecerão aqui"}
-            </Typography>
-          </Paper>
         ) : (
-          <Box sx={{ display: "flex", flexDirection: "column" }}>
-            {appointments.slice(0, productLimit).map(renderAppointment)}
+          <Box>
+            <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 1, mb: 2 }}>
+              <Box sx={{ display: "flex", alignItems: "center", gap: 1.25, flexWrap: "wrap" }}>
+                <Typography variant="overline" sx={{ fontWeight: 800, color: "primary.main", display: "block" }}>
+                  {searchTerm
+                    ? `Resultados para "${searchTerm}"`
+                    : appointmentCategory === "grooming"
+                    ? "Agendamentos Pendentes (Banho & Tosa)"
+                    : "Pendências de Creche / Hotel"}
+                </Typography>
+
+                {/* Seletor de Categoria de Agendamentos */}
+                <Box
+                  sx={{
+                    bgcolor: "background.paper",
+                    borderRadius: 2,
+                    p: 0.4,
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 0.5,
+                    border: "1px solid",
+                    borderColor: "divider",
+                  }}
+                >
+                  <Button
+                    size="small"
+                    variant={appointmentCategory === "grooming" ? "contained" : "text"}
+                    onClick={() => setAppointmentCategory("grooming")}
+                    sx={{
+                      fontSize: "0.72rem",
+                      py: 0.4,
+                      px: 1.25,
+                      minWidth: "auto",
+                      borderRadius: 1.5,
+                      textTransform: "none",
+                      fontWeight: 700,
+                      boxShadow: "none",
+                      color: appointmentCategory === "grooming" ? "white" : "text.secondary",
+                      "&:hover": { boxShadow: "none" },
+                    }}
+                  >
+                    Banho & Tosa ({appointments.length})
+                  </Button>
+                  <Button
+                    size="small"
+                    variant={appointmentCategory === "daycare" ? "contained" : "text"}
+                    onClick={() => setAppointmentCategory("daycare")}
+                    sx={{
+                      fontSize: "0.72rem",
+                      py: 0.4,
+                      px: 1.25,
+                      minWidth: "auto",
+                      borderRadius: 1.5,
+                      textTransform: "none",
+                      fontWeight: 700,
+                      boxShadow: "none",
+                      color: appointmentCategory === "daycare" ? "white" : "text.secondary",
+                      "&:hover": { boxShadow: "none" },
+                    }}
+                  >
+                    Creche / Hotel ({daycareComandas.length})
+                  </Button>
+                </Box>
+              </Box>
+            </Box>
+
+            {appointmentCategory === "grooming" ? (
+              appointments.length === 0 ? (
+                <Paper elevation={0} sx={{ p: 4, textAlign: "center", border: "1px solid", borderColor: "divider", borderRadius: 3, bgcolor: "background.paper" }}>
+                  <Calendar size={36} style={{ opacity: 0.2, marginBottom: 8 }} />
+                  <Typography variant="body1" sx={{ fontWeight: 600, color: "text.primary" }}>
+                    {searchTerm ? "Nenhum resultado encontrado" : "Nenhuma pendência"}
+                  </Typography>
+                  <Typography variant="body2" sx={{ color: "text.primary", mt: 0.5 }}>
+                    {searchTerm ? "Tente buscar por outro nome" : "Agendamentos finalizados aparecerão aqui"}
+                  </Typography>
+                </Paper>
+              ) : (
+                <Box sx={{ display: "flex", flexDirection: "column" }}>
+                  {appointments.slice(0, productLimit).map(renderAppointment)}
+                </Box>
+              )
+            ) : daycareComandas.length === 0 ? (
+              <Paper elevation={0} sx={{ p: 4, textAlign: "center", border: "1px solid", borderColor: "divider", borderRadius: 3, bgcolor: "background.paper" }}>
+                <Calendar size={36} style={{ opacity: 0.2, marginBottom: 8 }} />
+                <Typography variant="body1" sx={{ fontWeight: 600, color: "text.primary" }}>
+                  {searchTerm ? "Nenhum resultado encontrado" : "Nenhuma pendência de Creche / Hotel"}
+                </Typography>
+                <Typography variant="body2" sx={{ color: "text.primary", mt: 0.5 }}>
+                  {searchTerm
+                    ? "Tente buscar por outro nome"
+                    : "Pacotes e diárias agendados na Creche aparecerão aqui"}
+                </Typography>
+              </Paper>
+            ) : (
+              <Box sx={{ display: "flex", flexDirection: "column" }}>
+                {daycareComandas.slice(0, productLimit).map((cmd) => {
+                  const refDate = cmd.updated_at || cmd.created_at;
+                  const isToday = dayjs(refDate).isSame(dayjs(), "day");
+                  const activeItems = (cmd.items || []).filter(
+                    (i) => !i.status || i.status === "active"
+                  );
+                  const daycareItems = activeItems.filter((i) =>
+                    i.name?.toLowerCase().includes("creche")
+                  );
+                  const displayItems = daycareItems.length > 0 ? daycareItems : activeItems;
+                  const effectiveTotal =
+                    activeItems.length > 0
+                      ? Math.max(
+                          0,
+                          activeItems.reduce((acc, i) => acc + (i.subtotal || 0), 0) -
+                            (cmd.discount_amount || 0)
+                        )
+                      : cmd.total_amount;
+                  const clientName = cmd.client?.name || "Cliente";
+
+                  return (
+                    <Paper
+                      key={`daycare-cmd-${cmd.id}`}
+                      elevation={0}
+                      onClick={() => onPullComanda && onPullComanda(cmd)}
+                      sx={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 2,
+                        p: 2,
+                        mb: 1.5,
+                        border: "1px solid",
+                        borderColor: "divider",
+                        borderRadius: 3,
+                        bgcolor: "background.paper",
+                        cursor: "pointer",
+                        transition: "all 0.18s ease",
+                        "&:hover": {
+                          borderColor: "primary.main",
+                          bgcolor: (theme) => alpha(theme.palette.primary.main, 0.03),
+                        },
+                      }}
+                    >
+                      <Box
+                        sx={{
+                          width: 48,
+                          height: 48,
+                          borderRadius: 2,
+                          bgcolor: isToday
+                            ? (theme) => alpha(theme.palette.primary.main, 0.1)
+                            : "action.hover",
+                          display: "flex",
+                          flexDirection: "column",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          flexShrink: 0,
+                          color: isToday ? "primary.main" : "text.primary",
+                        }}
+                      >
+                        {isToday ? (
+                          <>
+                            <Clock size={14} />
+                            <Typography
+                              variant="caption"
+                              sx={{ fontWeight: 800, fontSize: "0.6rem", mt: 0.25 }}
+                            >
+                              HOJE
+                            </Typography>
+                          </>
+                        ) : (
+                          <>
+                            <Typography
+                              variant="caption"
+                              sx={{ fontWeight: 800, lineHeight: 1.2, fontSize: "0.75rem" }}
+                            >
+                              {dayjs(refDate).format("DD")}
+                            </Typography>
+                            <Typography
+                              variant="caption"
+                              sx={{ fontWeight: 600, fontSize: "0.6rem", opacity: 0.7 }}
+                            >
+                              {dayjs(refDate).format("MMM").toUpperCase()}
+                            </Typography>
+                          </>
+                        )}
+                      </Box>
+
+                      <Box sx={{ flex: 1, minWidth: 0 }}>
+                        <Box sx={{ display: "flex", alignItems: "center", gap: 1, mb: 0.4 }}>
+                          <Typography
+                            variant="body1"
+                            sx={{
+                              fontWeight: 800,
+                              color: "text.primary",
+                              whiteSpace: "nowrap",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                            }}
+                          >
+                            {clientName}
+                          </Typography>
+                          <Chip
+                            label="CRECHE"
+                            size="small"
+                            color="primary"
+                            variant="outlined"
+                            sx={{ height: 20, fontSize: "0.6rem", fontWeight: 800 }}
+                          />
+                        </Box>
+                        <Typography
+                          variant="caption"
+                          sx={{
+                            color: "text.primary",
+                            fontWeight: 500,
+                            display: "block",
+                            whiteSpace: "nowrap",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                          }}
+                        >
+                          {displayItems.map((i) => i.name).join(" • ")}
+                        </Typography>
+                      </Box>
+
+                      <Box
+                        sx={{
+                          textAlign: "right",
+                          display: "flex",
+                          flexDirection: "column",
+                          alignItems: "flex-end",
+                        }}
+                      >
+                        {effectiveTotal > 0 && (
+                          <Typography
+                            variant="subtitle2"
+                            sx={{ fontWeight: 800, color: "success.main" }}
+                          >
+                            R$ {effectiveTotal.toFixed(2)}
+                          </Typography>
+                        )}
+                        <ArrowRight size={18} className="arrow-icon" style={{ opacity: 0.4 }} />
+                      </Box>
+                    </Paper>
+                  );
+                })}
+              </Box>
+            )}
           </Box>
         )
       )}
