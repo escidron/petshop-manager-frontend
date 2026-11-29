@@ -4,6 +4,7 @@ import type { Pet } from "../pets/types";
 import type { Product } from "../products/types";
 import type { Service } from "../tenant_services/types";
 import type { Package } from "../packages/types";
+import type { DaycarePackage } from "../daycare/types";
 import type { Appointment } from "../appointments/types";
 import type { ClientPackage } from "../client_packages/types";
 
@@ -135,6 +136,7 @@ export interface POSStartupResponse {
   products: Product[];
   services: Service[];
   packages: Package[];
+  daycare_packages?: DaycarePackage[];
   clients: Client[];
   appointments: Appointment[];
   pets: Pet[];

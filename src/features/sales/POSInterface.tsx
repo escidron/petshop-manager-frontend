@@ -168,6 +168,7 @@ export default function POSInterface() {
     price?: number;
     quantity?: number;
     unit?: string;
+    is_daycare_package?: boolean;
   } | null>(null);
   const [pendingPackagePetIds, setPendingPackagePetIds] = useState<number[]>([]);
 
@@ -218,6 +219,7 @@ export default function POSInterface() {
   }, [startupData?.products]);
   const services = startupData?.services || [];
   const packages = startupData?.packages || [];
+  const daycarePackages = startupData?.daycare_packages || [];
   const clients = startupData?.clients || [];
   const allPets = startupData?.pets || [];
   const allAppointments = startupData?.appointments || [];
@@ -340,6 +342,19 @@ export default function POSInterface() {
     );
   }, [selectedClientId, activeClientPets.length, showAllPackages, compatiblePackages, activePackages, searchTerm]);
 
+  const activeDaycarePackages = useMemo(
+    () => daycarePackages.filter((pkg) => pkg.is_active),
+    [daycarePackages]
+  );
+
+  const filteredDaycarePackages = useMemo(() => {
+    if (!searchTerm) return activeDaycarePackages;
+    const term = searchTerm.toLowerCase();
+    return activeDaycarePackages.filter((pkg) =>
+      pkg.name.toLowerCase().includes(term)
+    );
+  }, [activeDaycarePackages, searchTerm]);
+
   // ── Helpers ──────────────────────────────────────────────────────────────
   const getAppointmentPrice = (apt: Appointment) =>
     apt.items.reduce(
@@ -349,7 +364,7 @@ export default function POSInterface() {
     );
 
   const getIncompatibleServices = (pet: Pet): Service[] => {
-    if (!pendingPackageItem) return [];
+    if (!pendingPackageItem || pendingPackageItem.is_daycare_package) return [];
     const pkgDef = packages.find((p) => p.id === pendingPackageItem.id);
     if (!pkgDef) return [];
     return getIncompatibleServicesForPet(pkgDef, pet, services);
@@ -593,8 +608,13 @@ export default function POSInterface() {
   };
 
   // ── Cart Handlers ────────────────────────────────────────────────────────
+  const isAppointmentServiceItem = (i: SaleItem) =>
+    i.item_type === "service" &&
+    !i.name.startsWith("Pacote Creche") &&
+    Boolean(i.appointment_id || selectedAppointmentId || (i.pet_ids && i.pet_ids.length > 0));
+
   const handleClearCart = () => {
-    const hasAppointmentServices = cart.some((i) => i.item_type === "service" && (selectedAppointmentId || (i.pet_ids && i.pet_ids.length > 0)));
+    const hasAppointmentServices = cart.some(isAppointmentServiceItem);
     if (hasAppointmentServices) {
       setIsClearConfirmOpen(true);
       return;
@@ -603,7 +623,7 @@ export default function POSInterface() {
   };
 
   const executeClearOnlyExtras = () => {
-    const appointmentServices = cart.filter((i) => i.item_type === "service" && (selectedAppointmentId || (i.pet_ids && i.pet_ids.length > 0)));
+    const appointmentServices = cart.filter(isAppointmentServiceItem);
     setCart(appointmentServices);
     setIsClearConfirmOpen(false);
   };
@@ -746,7 +766,7 @@ export default function POSInterface() {
   };
 
   const handleAddItem = (
-    item: { id: number; name: string; price_cents?: number; price?: number; quantity?: number; unit?: string },
+    item: { id: number; name: string; price_cents?: number; price?: number; quantity?: number; unit?: string; is_daycare_package?: boolean },
     type: "product" | "service" | "package"
   ) => {
     if (type === "package") {
@@ -763,7 +783,22 @@ export default function POSInterface() {
   const handlePetsSelected = () => {
     if (!pendingPackageItem || pendingPackagePetIds.length === 0) return;
     const selectedPets = clientPets.filter((p) => pendingPackagePetIds.includes(p.id));
-    addItemToCart(pendingPackageItem, "package", selectedPets.map((p) => p.id), selectedPets.map((p) => p.name));
+    if (pendingPackageItem.is_daycare_package) {
+      const petNamesStr = selectedPets.map((p) => p.name).join(", ");
+      addItemToCart(
+        {
+          ...pendingPackageItem,
+          name: petNamesStr
+            ? `Pacote Creche (${pendingPackageItem.name}) - ${petNamesStr}`
+            : `Pacote Creche (${pendingPackageItem.name})`,
+        },
+        "service",
+        selectedPets.map((p) => p.id),
+        selectedPets.map((p) => p.name)
+      );
+    } else {
+      addItemToCart(pendingPackageItem, "package", selectedPets.map((p) => p.id), selectedPets.map((p) => p.name));
+    }
     setPendingPackageItem(null);
     setPendingPackagePetIds([]);
   };
@@ -817,7 +852,7 @@ export default function POSInterface() {
 
   const handleRemoveItem = (index: number) => {
     const item = cart[index];
-    if (item.item_type === "service" && (selectedAppointmentId || (item.pet_ids && item.pet_ids.length > 0))) {
+    if (isAppointmentServiceItem(item)) {
       setPendingRemoveItemIndex(index);
       return;
     }
@@ -1469,6 +1504,7 @@ export default function POSInterface() {
               products={filteredProducts}
               services={filteredServices}
               packages={filteredPackages as any}
+              daycarePackages={filteredDaycarePackages}
               appointments={filteredAppointments}
               getAppointmentPrice={getAppointmentPrice}
               onPullAppointment={handlePullAppointment}

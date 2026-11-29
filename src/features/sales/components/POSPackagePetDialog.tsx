@@ -21,6 +21,7 @@ interface PendingPackageItem {
   name: string;
   price_cents?: number;
   quantity?: number;
+  is_daycare_package?: boolean;
 }
 
 interface POSPackagePetDialogProps {
@@ -47,7 +48,7 @@ export default function POSPackagePetDialog({
   onCancel,
 }: POSPackagePetDialogProps) {
   const getIncompatibleServices = (pet: Pet): Service[] => {
-    if (!pendingPackageItem) return [];
+    if (!pendingPackageItem || pendingPackageItem.is_daycare_package) return [];
     const pkgDef = packages.find((p) => p.id === pendingPackageItem.id);
     if (!pkgDef) return [];
     return getIncompatibleServicesForPet(pkgDef, pet, services);
