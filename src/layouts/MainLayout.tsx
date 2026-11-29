@@ -16,7 +16,7 @@ import {
   X,
   User,
   ChevronDown,
-  Scissors,
+  Home,
   HouseHeart,
   ShoppingCart,
   Users,
@@ -55,7 +55,7 @@ const topNavItems: TopNavItem[] = [
   {
     id: "home",
     label: "Banho & Tosa",
-    icon: Scissors,
+    icon: Home,
     path: "/dashboard",
     module: "dashboard",
   },

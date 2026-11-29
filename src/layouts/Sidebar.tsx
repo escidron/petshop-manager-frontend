@@ -5,7 +5,7 @@ import { usePermission } from "../hooks/usePermission";
 import { useNavigate } from "react-router-dom";
 import SidebarItem, { type SidebarItemConfig } from "./SidebarItem";
 import {
-  Scissors,
+  Home,
   HouseHeart,
   Users,
   PawPrint,
@@ -33,7 +33,7 @@ const menuSections: { title: string; items: SidebarItemConfig[] }[] = [
       {
         id: "home",
         label: "Banho & Tosa",
-        icon: <Scissors size={20} />,
+        icon: <Home size={20} />,
         path: "/dashboard",
         module: "dashboard",
       },
