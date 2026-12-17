@@ -38,4 +38,5 @@ export const DEFAULT_PRODUCT_FORM: ProductFormData = {
   unit: "UN",
   barcode: "",
   ncm: "",
-};
+  origem: "0",
+};

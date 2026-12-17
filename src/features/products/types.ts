@@ -25,6 +25,7 @@ export type Product = {
   csosn?: string;
   cst_pis?: string;
   cst_cofins?: string;
+  origem?: string;
   supplier_id?: number | null;
   
   is_active: boolean;

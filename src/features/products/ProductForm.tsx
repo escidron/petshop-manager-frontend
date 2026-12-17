@@ -6,6 +6,8 @@ import {
   FormControlLabel,
   FormLabel,
   InputAdornment,
+  MenuItem,
+  Select,
   Switch,
   TextField,
   Typography,
@@ -64,6 +66,7 @@ const ProductForm = ({
       is_internal_use: false,
       ncm: "",
       barcode: "",
+      origem: "0",
       quantity: "" as any,
       min_stock: "" as any,
       ...defaultValues,
@@ -549,6 +552,26 @@ const ProductForm = ({
                   />
                 </FormControl>
               </Box>
+
+              <FormControl fullWidth>
+                <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>Origem da Mercadoria (NFC-e)</FormLabel>
+                <Controller
+                  name="origem"
+                  control={control}
+                  render={({ field }) => (
+                    <Select
+                      {...field}
+                      value={field.value || "0"}
+                      size="small"
+                      sx={{ borderRadius: 2 }}
+                    >
+                      <MenuItem value="0">0 - Nacional</MenuItem>
+                      <MenuItem value="1">1 - Estrangeira (Importação Direta)</MenuItem>
+                      <MenuItem value="2">2 - Estrangeira (Adquirida no Mercado Interno)</MenuItem>
+                    </Select>
+                  )}
+                />
+              </FormControl>
 
               <FormControl fullWidth>
                 <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>

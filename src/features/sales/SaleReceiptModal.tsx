@@ -21,6 +21,7 @@ import { Button } from "../../components/Button/Button";
 import { useAuth } from "../../hooks/useAuth";
 import { useToast } from "../../hooks/useToast";
 import { printThermalReceipt } from "../../utils/printThermalReceipt";
+import SaleFiscalPanel from "../fiscal/SaleFiscalPanel";
 
 interface SaleReceiptModalProps {
   open: boolean;
@@ -89,6 +90,9 @@ export default function SaleReceiptModal({
   if (!sale) return null;
 
   const safeItems = sale.items || [];
+  const hasProductItems = safeItems.some(
+    (it: any) => it.item_type === "product" && (it.status ?? "active") === "active"
+  );
   const subtotal = safeItems.reduce((acc, it) => acc + (Number(it.subtotal) || 0), 0);
   const discount = Number(sale.discount_amount) || 0;
   const total = Number(sale.total_amount) || Math.max(0, subtotal - discount);
@@ -489,6 +493,14 @@ export default function SaleReceiptModal({
             </Box>
           </Box>
         </Box>
+
+        <SaleFiscalPanel
+          saleId={sale.id}
+          hasProductItems={hasProductItems}
+          defaultCustomerCpf={(sale as any)._fiscalCpf || (sale.client as any)?.document || null}
+          initialDocument={(sale as any)._fiscalDoc || null}
+          initialError={(sale as any)._fiscalError || null}
+        />
     </DialogContent>
 
       <Divider sx={{ borderColor: "#E5E7EB" }} className="no-print" />

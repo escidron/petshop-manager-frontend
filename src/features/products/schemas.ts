@@ -31,6 +31,7 @@ export const productSchema = z.object({
   csosn: z.string().max(20, "O CSOSN deve ter no máximo 20 caracteres").optional(),
   cst_pis: z.string().max(20, "O CST PIS deve ter no máximo 20 caracteres").optional(),
   cst_cofins: z.string().max(20, "O CST COFINS deve ter no máximo 20 caracteres").optional(),
+  origem: z.string().max(2).optional().default("0"),
   supplier_id: z.number().optional().nullable(),
   is_active: z.boolean().default(true),
   is_internal_use: z.boolean().default(false),
