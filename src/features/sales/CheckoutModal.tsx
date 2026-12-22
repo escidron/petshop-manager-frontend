@@ -14,6 +14,8 @@ import {
   TextField,
   InputAdornment,
   Chip,
+  Switch,
+  FormControlLabel,
 } from "@mui/material";
 import {
   ShoppingCart,
@@ -26,6 +28,7 @@ import {
   Trash2,
   Clock,
   UserCheck,
+  Receipt,
 } from "lucide-react";
 import { useState, useEffect, useMemo } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -36,7 +39,13 @@ import type { SaleItem, SaleCreate, SalePayment, SaleResponse } from "./schemas"
 import { useToast } from "../../hooks/useToast";
 import { Button } from "../../components/Button/Button";
 import type { Employee } from "../employees/types";
-import { formatBRLFromCents } from "../../utils/masks";
+import { formatBRLFromCents, maskDocument } from "../../utils/masks";
+import {
+  emitNfceForSale,
+  extractFiscalErrorMessage,
+  getFiscalConfig,
+  type TenantFiscalConfig,
+} from "../../api/services/fiscal";
 
 const PAYMENT_METHODS = [
   { value: "credit_card" as const, label: "Cartão de Crédito", icon: CreditCard, color: "#1976d2" },
@@ -101,8 +110,17 @@ export default function CheckoutModal({
   const [employeeMap, setEmployeeMap] = useState<Record<number, number | null>>({});
   const [showNoEmployeeWarning, setShowNoEmployeeWarning] = useState(false);
   const [employeeLimit, setEmployeeLimit] = useState(20);
+  const [fiscalConfig, setFiscalConfig] = useState<TenantFiscalConfig | null>(null);
+  const [emitNfce, setEmitNfce] = useState(false);
+  const [emittingNfce, setEmittingNfce] = useState(false);
+  const [nfceCustomerCpf, setNfceCustomerCpf] = useState("");
   const queryClient = useQueryClient();
   const toast = useToast();
+
+  const hasProductItems = useMemo(
+    () => cart.some((item) => item.item_type === "product"),
+    [cart],
+  );
 
   const serviceItems = cart
     .map((item, idx) => ({ item, idx }))
@@ -121,6 +139,20 @@ export default function CheckoutModal({
       getEmployees()
         .then((data) => setEmployees(data.filter((e) => e.is_active)))
         .catch(() => {});
+
+      getFiscalConfig()
+        .then((cfg) => {
+          setFiscalConfig(cfg);
+          const active = cfg.addon_status === "active" && cfg.is_enabled;
+          setEmitNfce(active && cfg.auto_emit_on_sale);
+        })
+        .catch(() => {
+          setFiscalConfig(null);
+          setEmitNfce(false);
+        });
+      setNfceCustomerCpf(
+        currentClientObj?.document ? maskDocument(currentClientObj.document) : "",
+      );
       
       const initialMap: Record<number, number> = {};
       cart.forEach((item, idx) => {
@@ -227,13 +259,49 @@ export default function CheckoutModal({
 
   const saleMutation = useMutation({
     mutationFn: createSale,
-    onSuccess: (data: SaleResponse) => {
+    onSuccess: async (data: SaleResponse) => {
       if (differenceCents > 0) {
         toast.success(
           `Venda de R$ ${totalDistributed.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} finalizada! R$ ${difference.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} permaneceram em aberto na comanda${effectiveClientName ? ` de ${effectiveClientName}` : ""}.`
         );
       } else {
         toast.success("Venda finalizada com sucesso!");
+      }
+
+      // Emissão de NFC-e desacoplada: falha fiscal NUNCA bloqueia nem desfaz a venda já salva
+      const shouldEmitNfce =
+        emitNfce &&
+        hasProductItems &&
+        fiscalConfig?.addon_status === "active" &&
+        fiscalConfig?.is_enabled;
+
+      let emittedDoc: any = null;
+      let emitErrorMsg: string | null = null;
+
+      if (shouldEmitNfce && data?.id) {
+        setEmittingNfce(true);
+        try {
+          const doc = await emitNfceForSale(data.id, nfceCustomerCpf || null);
+          emittedDoc = doc;
+          if (doc.status === "authorized") {
+            toast.success(`Cupom Fiscal (NFC-e #${doc.numero}) autorizado!`);
+          } else if (doc.status === "rejected" || doc.status === "error") {
+            toast.warning(
+              doc.error_message ||
+                "Venda salva, mas houve falha na NFC-e. Você pode reenviar no comprovante."
+            );
+          } else {
+            toast.info("NFC-e enviada para processamento na SEFAZ.");
+          }
+        } catch (err) {
+          emitErrorMsg = extractFiscalErrorMessage(
+            err,
+            "Venda salva, mas não foi possível emitir a NFC-e agora. Reenvie pelo comprovante."
+          );
+          toast.warning(emitErrorMsg);
+        } finally {
+          setEmittingNfce(false);
+        }
       }
       queryClient.invalidateQueries({ queryKey: ["products"] });
       queryClient.invalidateQueries({ queryKey: ["sales"] });
@@ -253,6 +321,11 @@ export default function CheckoutModal({
         ...data,
         client: data.client || (currentClientObj ? { id: currentClientObj.id, name: currentClientObj.name, phone: currentClientObj.phone } : undefined),
         items: data.items && data.items.length > 0 ? data.items : (cart as any),
+        ...({
+          _fiscalDoc: emittedDoc,
+          _fiscalError: emitErrorMsg,
+          _fiscalCpf: nfceCustomerCpf || null,
+        } as any),
       };
 
       onSuccess(finalSaleData);
@@ -892,6 +965,73 @@ export default function CheckoutModal({
                 )}
               </Box>
             </Paper>
+
+            {/* Seção opcional de Cupom Fiscal (NFC-e) — visível apenas quando módulo ativo e há produtos */}
+            {hasProductItems &&
+              fiscalConfig?.addon_status === "active" &&
+              fiscalConfig?.is_enabled && (
+                <Paper
+                  elevation={0}
+                  sx={{
+                    p: 2,
+                    borderRadius: 3,
+                    border: "1px solid",
+                    borderColor: emitNfce ? "#313485" : "divider",
+                    bgcolor: emitNfce ? alpha("#313485", 0.03) : "background.paper",
+                  }}
+                >
+                  <Box
+                    sx={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: 1,
+                    }}
+                  >
+                    <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+                      <Receipt size={18} color="#313485" />
+                      <FormControlLabel
+                        sx={{ m: 0 }}
+                        control={
+                          <Switch
+                            size="small"
+                            checked={emitNfce}
+                            onChange={(e) => setEmitNfce(e.target.checked)}
+                          />
+                        }
+                        label={
+                          <Typography variant="body2" fontWeight={700}>
+                            Emitir Cupom Fiscal (NFC-e) dos produtos
+                          </Typography>
+                        }
+                      />
+                    </Box>
+                    {fiscalConfig.effective_provider === "mock" && (
+                      <Chip
+                        size="small"
+                        label="Simulação (Mock)"
+                        color="info"
+                        variant="outlined"
+                        sx={{ fontWeight: 700, fontSize: "0.7rem" }}
+                      />
+                    )}
+                  </Box>
+
+                  {emitNfce && (
+                    <Box sx={{ mt: 1.5 }}>
+                      <TextField
+                        size="small"
+                        fullWidth
+                        label="CPF / CNPJ na nota (opcional)"
+                        value={nfceCustomerCpf}
+                        onChange={(e) => setNfceCustomerCpf(maskDocument(e.target.value))}
+                        placeholder="Deixe vazio para consumidor não identificado"
+                      />
+                    </Box>
+                  )}
+                </Paper>
+              )}
           </Box>
         </DialogContent>
 
@@ -918,7 +1058,7 @@ export default function CheckoutModal({
             size="large"
             fullWidth
             onClick={handleCheckout}
-            disabled={saleMutation.isPending || !isCheckoutValid}
+            disabled={saleMutation.isPending || emittingNfce || !isCheckoutValid}
             sx={{
               borderRadius: 2.5,
               fontWeight: 700,
@@ -934,7 +1074,9 @@ export default function CheckoutModal({
               }),
             }}
           >
-            {saleMutation.isPending
+            {emittingNfce
+              ? "Emitindo Cupom Fiscal..."
+              : saleMutation.isPending
               ? "Processando..."
               : differenceCents < 0
               ? "Valor excede o total da venda"

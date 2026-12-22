@@ -56,6 +56,7 @@ import {
   TrendingUp,
   ChartNoAxesCombined,
   WalletCards,
+  Receipt,
 } from "lucide-react";
 import { useAuth } from "../hooks/useAuth";
 import { usePermission, SYSTEM_MODULES, DEFAULT_EMPLOYEE_PERMISSIONS } from "../hooks/usePermission";
@@ -108,6 +109,8 @@ import { exportEmployees } from "../api/services/employees";
 import BillingAddonsSection from "../features/billing/BillingAddonsSection";
 import SubscriptionManagement from "../features/billing/SubscriptionManagement";
 import POSSettingsSection from "../features/cash_register/POSSettingsSection";
+import FiscalAddonCard from "../features/fiscal/FiscalAddonCard";
+import FiscalSettingsSection from "../features/fiscal/FiscalSettingsSection";
 
 const createUserSchema = z.object({
   name: z.string().min(3, "Nome deve ter no mínimo 3 caracteres").max(100),
@@ -329,6 +332,9 @@ const SettingsPage = () => {
       { id: "general", label: "Geral", icon: <Settings size={16} /> },
       ...(isOwner
         ? [{ id: "pos", label: "PDV / Caixa", icon: <ShoppingCart size={16} /> }]
+        : []),
+      ...(isOwner
+        ? [{ id: "fiscal", label: "Fiscal (NFC-e)", icon: <Receipt size={16} /> }]
         : []),
       ...(isOwner
         ? [{ id: "billing", label: "Planos e Assinatura", icon: <CreditCard size={16} /> }]
@@ -641,7 +647,14 @@ const SettingsPage = () => {
     return () => clearTimeout(timer);
   }, [awaitingConfirmation, pollCount, tenant?.subscription?.status, checkAuth, fetchCards]);
 
+  const [fiscalDirty, setFiscalDirty] = useState(false);
+  const [pendingTabIndex, setPendingTabIndex] = useState<number | null>(null);
+
   const handleChange = (_event: React.SyntheticEvent, newValue: number) => {
+    if (fiscalDirty && value === getTabIndex("fiscal") && newValue !== value) {
+      setPendingTabIndex(newValue);
+      return;
+    }
     setValue(newValue);
   };
 
@@ -1172,6 +1185,45 @@ const SettingsPage = () => {
           </CustomTabPanel>
         )}
 
+        {/* --- ABA FISCAL NFC-e (owner only) --- */}
+        {isOwner && (
+          <CustomTabPanel value={value} index={getTabIndex("fiscal")}>
+            <FiscalSettingsSection onDirtyChange={setFiscalDirty} />
+          </CustomTabPanel>
+        )}
+
+        {/* Confirmação ao tentar trocar de aba com alterações fiscais não salvas */}
+        <Dialog
+          open={pendingTabIndex !== null}
+          onClose={() => setPendingTabIndex(null)}
+          maxWidth="xs"
+          fullWidth
+        >
+          <DialogTitle sx={{ fontWeight: 800 }}>Alterações não salvas</DialogTitle>
+          <DialogContent>
+            <Typography variant="body2" color="text.secondary">
+              Você editou as Configurações Fiscais e ainda não salvou. Se sair agora, as alterações serão perdidas.
+            </Typography>
+          </DialogContent>
+          <DialogActions sx={{ px: 3, pb: 2.5 }}>
+            <Button variant="outlined" onClick={() => setPendingTabIndex(null)}>
+              Continuar Editando
+            </Button>
+            <Button
+              variant="contained"
+              color="error"
+              onClick={() => {
+                const target = pendingTabIndex;
+                setPendingTabIndex(null);
+                setFiscalDirty(false);
+                if (target !== null) setValue(target);
+              }}
+            >
+              Sair sem Salvar
+            </Button>
+          </DialogActions>
+        </Dialog>
+
         {/* --- ABA PLANOS E COBRANÇA (owner only) --- */}
         {isOwner && <CustomTabPanel value={value} index={getTabIndex("billing")}>
           <Stack spacing={4}>
@@ -1203,17 +1255,23 @@ const SettingsPage = () => {
 
             {/* ---- Add-ons / Pacotes ---- */}
             <Box sx={{ pt: 1 }}>
-              <BillingAddonsSection
-                activePackageId={tenant?.subscription?.whatsapp_package_id}
-                nextPackageId={tenant?.subscription?.whatsapp_next_package_id}
-                packageStatus={tenant?.subscription?.whatsapp_package_status as any}
-                messagesLimit={tenant?.subscription?.whatsapp_messages_limit}
-                messagesUsed={tenant?.subscription?.whatsapp_messages_used}
-                periodEnd={tenant?.subscription?.whatsapp_period_end}
-                onHirePackage={handleHirePackage}
-                onCancelPackage={() => setOpenCancelPackageModal(true)}
-                onCancelScheduledDowngrade={handleCancelScheduledDowngrade}
-              />
+              <Stack spacing={3}>
+                <BillingAddonsSection
+                  activePackageId={tenant?.subscription?.whatsapp_package_id}
+                  nextPackageId={tenant?.subscription?.whatsapp_next_package_id}
+                  packageStatus={tenant?.subscription?.whatsapp_package_status as any}
+                  messagesLimit={tenant?.subscription?.whatsapp_messages_limit}
+                  messagesUsed={tenant?.subscription?.whatsapp_messages_used}
+                  periodEnd={tenant?.subscription?.whatsapp_period_end}
+                  onHirePackage={handleHirePackage}
+                  onCancelPackage={() => setOpenCancelPackageModal(true)}
+                  onCancelScheduledDowngrade={handleCancelScheduledDowngrade}
+                />
+
+                <FiscalAddonCard
+                  onGoToFiscalSettings={() => setValue(getTabIndex("fiscal"))}
+                />
+              </Stack>
             </Box>
 
           </Stack>

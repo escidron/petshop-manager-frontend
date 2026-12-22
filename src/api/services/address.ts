@@ -6,6 +6,7 @@ export type AddressResponse = {
     neighborhood: string | null;
     city: string | null;
     state: string | null;
+    ibge?: string | null;
 };
 
 

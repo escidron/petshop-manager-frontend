@@ -17,6 +17,7 @@ export const productToFormData = (product: Product): ProductFormData => {
     csosn: product.csosn || "",
     cst_pis: product.cst_pis || "",
     cst_cofins: product.cst_cofins || "",
+    origem: product.origem || "0",
     supplier_id: product.supplier_id ?? null,
     is_active: product.is_active,
     is_internal_use: product.is_internal_use || false,
