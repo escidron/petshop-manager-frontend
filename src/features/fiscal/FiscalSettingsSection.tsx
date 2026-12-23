@@ -11,13 +11,12 @@ import {
   DialogTitle,
   Divider,
   FormControl,
-  FormControlLabel,
+  FormHelperText,
   FormLabel,
   MenuItem,
   Paper,
   Select,
   Stack,
-  Switch,
   Table,
   TableBody,
   TableCell,
@@ -25,24 +24,20 @@ import {
   TableHead,
   TableRow,
   Typography,
-  alpha,
 } from "@mui/material";
 import {
   AlertTriangle,
+  Building2,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
-  Edit2,
   ExternalLink,
   FileKey2,
   MapPin,
   Receipt,
   RefreshCw,
-  Save,
-  ShieldCheck,
   SlidersHorizontal,
   Upload,
-  X,
   XCircle,
 } from "lucide-react";
 import dayjs from "dayjs";
@@ -50,7 +45,7 @@ import { Button } from "../../components/Button/Button";
 import CustomTextField from "../../components/Textfield/CustomTextfield";
 import { useAuth } from "../../hooks/useAuth";
 import { useToast } from "../../hooks/useToast";
-import { maskDocument } from "../../utils/masks";
+import { maskCep, maskCnpj } from "../../utils/masks";
 import { getAddressByCep } from "../../api/services/address";
 import {
   activateFiscalAddon,
@@ -60,8 +55,8 @@ import {
   getFiscalDanfeEndpointUrl,
   listFiscalDocuments,
   retryFiscalDocument,
+  setupAndSyncFiscalConfig,
   updateFiscalConfig,
-  uploadFiscalCertificate,
   type FiscalDocument,
   type TenantFiscalConfig,
 } from "../../api/services/fiscal";
@@ -82,93 +77,150 @@ const STATUS_META: Record<
   cancelled: { label: "Cancelada", color: "default" },
 };
 
-const CRT_LABELS: Record<number, string> = {
-  1: "1 - Simples Nacional",
-  2: "2 - Simples Nacional (Excesso Sublimite)",
-  3: "3 - Regime Normal (Lucro Presumido / Real)",
-};
+const BRAZIL_STATES = [
+  "AC", "AL", "AP", "AM", "BA", "CE", "DF", "ES", "GO", "MA",
+  "MT", "MS", "MG", "PA", "PB", "PR", "PE", "PI", "RJ", "RN",
+  "RS", "RO", "RR", "SC", "SP", "SE", "TO",
+];
 
 const onlyDigits = (val: string) => val.replace(/\D/g, "");
 
+const isValidCnpjClient = (raw: string): boolean => {
+  const digits = onlyDigits(raw);
+  if (digits.length !== 14 || /^(\d)\1+$/.test(digits)) return false;
+  const calc = (weights: number[]) => {
+    const sum = weights.reduce((acc, w, idx) => acc + Number(digits[idx]) * w, 0);
+    const rem = sum % 11;
+    return rem < 2 ? 0 : 11 - rem;
+  };
+  const d1 = calc([5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]);
+  const d2 = calc([6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]);
+  return Number(digits[12]) === d1 && Number(digits[13]) === d2;
+};
+
+type FieldErrorMap = Partial<
+  Record<
+    | "cnpj"
+    | "ie"
+    | "razaoSocial"
+    | "cep"
+    | "street"
+    | "number"
+    | "neighborhood"
+    | "city"
+    | "uf"
+    | "cscId"
+    | "cscToken"
+    | "certFile"
+    | "certPassword",
+    string
+  >
+>;
+
 const FiscalSettingsSection: React.FC<FiscalSettingsSectionProps> = ({ onDirtyChange }) => {
-  const { tenant } = useAuth();
+  const { tenant, checkAuth } = useAuth();
   const toast = useToast();
   const toastRef = useRef(toast);
   toastRef.current = toast;
+  const lastFetchedCepRef = useRef<string>("");
 
   const [config, setConfig] = useState<TenantFiscalConfig | null>(null);
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
+  const [syncing, setSyncing] = useState(false);
   const [savingToggle, setSavingToggle] = useState<"enabled" | "auto" | null>(null);
   const [activating, setActivating] = useState(false);
-  const [loadingIbge, setLoadingIbge] = useState(false);
+  const [loadingCep, setLoadingCep] = useState(false);
+  const [showAccountantOptions, setShowAccountantOptions] = useState(false);
 
-  // Edit mode & collapsible advanced panel
-  const [isEditing, setIsEditing] = useState(false);
-  const [showAdvanced, setShowAdvanced] = useState(false);
-
-  // Switches (auto-saved immediately on toggle)
+  // Switches do PDV (salvos automaticamente)
   const [isEnabled, setIsEnabled] = useState(false);
   const [autoEmit, setAutoEmit] = useState(false);
 
-  // Essential fields
+  // Bloco 1: Dados da Empresa
   const [cnpj, setCnpj] = useState("");
   const [razaoSocial, setRazaoSocial] = useState("");
   const [ie, setIe] = useState("");
   const [crt, setCrt] = useState<1 | 2 | 3>(1);
-  const [ibge, setIbge] = useState("");
+  const [ibgeSilent, setIbgeSilent] = useState("");
 
-  // Focus / SEFAZ credentials
+  // Bloco 2: Endereço da Loja (herdado do cadastro / salvo junto no Tenant)
+  const [cep, setCep] = useState("");
+  const [street, setStreet] = useState("");
+  const [number, setNumber] = useState("");
+  const [complement, setComplement] = useState("");
+  const [neighborhood, setNeighborhood] = useState("");
+  const [city, setCity] = useState("");
+  const [uf, setUf] = useState("");
+
+  // Bloco 3: Credenciais da SEFAZ (CSC + Certificado A1)
   const [cscId, setCscId] = useState("");
   const [cscToken, setCscToken] = useState("");
-  const [focusTokenHom, setFocusTokenHom] = useState("");
+  const [certFile, setCertFile] = useState<File | null>(null);
+  const [certPassword, setCertPassword] = useState("");
 
-  // Advanced fields
-  const [providerOverride, setProviderOverride] = useState<"mock" | "focus_nfe">("mock");
-  const [environment, setEnvironment] = useState<"homologacao" | "producao">("homologacao");
-  const [nomeFantasia, setNomeFantasia] = useState("");
+  // Accordion opcional do contador
   const [serie, setSerie] = useState(1);
   const [nextNumber, setNextNumber] = useState(1);
   const [defaultCfop, setDefaultCfop] = useState("5102");
   const [defaultCsosn, setDefaultCsosn] = useState("102");
   const [defaultOrigem, setDefaultOrigem] = useState("0");
 
-  // Certificate upload state
-  const [certFile, setCertFile] = useState<File | null>(null);
-  const [certPassword, setCertPassword] = useState("");
-  const [uploadingCert, setUploadingCert] = useState(false);
+  // Erros inline por campo (igual padrão do cadastro de cliente)
+  const [fieldErrors, setFieldErrors] = useState<FieldErrorMap>({});
 
-  // Recent documents history
+  const clearFieldError = (field: keyof FieldErrorMap) => {
+    setFieldErrors((prev) => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+  };
+
+  // Histórico de cupons
   const [documents, setDocuments] = useState<FiscalDocument[]>([]);
   const [loadingDocs, setLoadingDocs] = useState(false);
   const [retryingId, setRetryingId] = useState<number | null>(null);
 
-  // Cancel modal
+  // Modal de cancelamento
   const [cancelTarget, setCancelTarget] = useState<FiscalDocument | null>(null);
   const [cancelReason, setCancelReason] = useState("");
   const [cancelling, setCancelling] = useState(false);
 
-  const populateForm = useCallback((cfg: TenantFiscalConfig) => {
-    setConfig(cfg);
-    setIsEnabled(cfg.is_enabled);
-    setAutoEmit(cfg.auto_emit_on_sale);
-    setEnvironment(cfg.environment);
-    setProviderOverride(cfg.effective_provider === "focus_nfe" ? "focus_nfe" : "mock");
-    setFocusTokenHom("");
-    setCnpj(cfg.cnpj ? maskDocument(cfg.cnpj) : "");
-    setRazaoSocial(cfg.razao_social || "");
-    setNomeFantasia(cfg.nome_fantasia || "");
-    setIe(cfg.inscricao_estadual || "");
-    setCrt(cfg.regime_tributario || 1);
-    setIbge(cfg.codigo_municipio_ibge || "");
-    setCscId(cfg.csc_id || "");
-    setCscToken("");
-    setSerie(cfg.nfce_serie || 1);
-    setNextNumber(cfg.nfce_next_number || 1);
-    setDefaultCfop(cfg.default_cfop || "5102");
-    setDefaultCsosn(cfg.default_csosn || "102");
-    setDefaultOrigem(cfg.default_origem || "0");
-  }, []);
+  const populateForm = useCallback(
+    (cfg: TenantFiscalConfig) => {
+      setConfig(cfg);
+      setIsEnabled(cfg.is_enabled);
+      setAutoEmit(cfg.auto_emit_on_sale);
+
+      const fallbackCnpj =
+        cfg.cnpj || (onlyDigits(tenant?.document || "").length === 14 ? tenant?.document || "" : "");
+      setCnpj(fallbackCnpj ? maskCnpj(fallbackCnpj) : "");
+      setRazaoSocial(cfg.razao_social || tenant?.name || "");
+      setIe(cfg.inscricao_estadual || "");
+      setCrt(cfg.regime_tributario || 1);
+      setIbgeSilent(cfg.codigo_municipio_ibge || "");
+
+      const initialCep = cfg.cep || tenant?.cep || "";
+      setCep(initialCep ? maskCep(initialCep) : "");
+      lastFetchedCepRef.current = onlyDigits(initialCep);
+      setStreet(cfg.street || tenant?.street || "");
+      setNumber(cfg.number || tenant?.number || "");
+      setComplement(cfg.complement || tenant?.complement || "");
+      setNeighborhood(cfg.neighborhood || tenant?.neighborhood || "");
+      setCity(cfg.city || tenant?.city || "");
+      setUf((cfg.state || tenant?.state || "").toUpperCase());
+
+      setCscId(cfg.csc_id || "");
+      setCscToken("");
+      setSerie(cfg.nfce_serie || 1);
+      setNextNumber(cfg.nfce_next_number || 1);
+      setDefaultCfop(cfg.default_cfop || "5102");
+      setDefaultCsosn(cfg.default_csosn || "102");
+      setDefaultOrigem(cfg.default_origem || "0");
+    },
+    [tenant]
+  );
 
   const fetchAll = useCallback(async () => {
     setLoading(true);
@@ -194,21 +246,36 @@ const FiscalSettingsSection: React.FC<FiscalSettingsSectionProps> = ({ onDirtyCh
     fetchAll();
   }, [fetchAll]);
 
-  // Detecta se existe qualquer alteração não salva nos campos do formulário
+  // Detecta alterações não salvas (ou arquivo .pfx selecionado aguardando sincronização)
   const isDirty = useMemo(() => {
-    if (!config || !isEditing) return false;
+    if (!config) return false;
+    const baseCnpj =
+      config.cnpj || (onlyDigits(tenant?.document || "").length === 14 ? tenant?.document || "" : "");
+    const baseRazao = config.razao_social || tenant?.name || "";
+    const baseCep = config.cep || tenant?.cep || "";
+    const baseStreet = config.street || tenant?.street || "";
+    const baseNumber = config.number || tenant?.number || "";
+    const baseComplement = config.complement || tenant?.complement || "";
+    const baseNeighborhood = config.neighborhood || tenant?.neighborhood || "";
+    const baseCity = config.city || tenant?.city || "";
+    const baseUf = (config.state || tenant?.state || "").toUpperCase();
+
     return (
-      onlyDigits(cnpj) !== onlyDigits(config.cnpj || "") ||
-      razaoSocial.trim() !== (config.razao_social || "").trim() ||
-      nomeFantasia.trim() !== (config.nome_fantasia || "").trim() ||
+      onlyDigits(cnpj) !== onlyDigits(baseCnpj) ||
+      razaoSocial.trim() !== baseRazao.trim() ||
       onlyDigits(ie) !== onlyDigits(config.inscricao_estadual || "") ||
       crt !== (config.regime_tributario || 1) ||
-      onlyDigits(ibge) !== onlyDigits(config.codigo_municipio_ibge || "") ||
+      onlyDigits(cep) !== onlyDigits(baseCep) ||
+      street.trim() !== baseStreet.trim() ||
+      number.trim() !== baseNumber.trim() ||
+      complement.trim() !== baseComplement.trim() ||
+      neighborhood.trim() !== baseNeighborhood.trim() ||
+      city.trim() !== baseCity.trim() ||
+      uf.trim().toUpperCase() !== baseUf ||
       cscId.trim() !== (config.csc_id || "").trim() ||
       cscToken.trim().length > 0 ||
-      focusTokenHom.trim().length > 0 ||
-      providerOverride !== (config.effective_provider === "focus_nfe" ? "focus_nfe" : "mock") ||
-      environment !== config.environment ||
+      certFile !== null ||
+      certPassword.trim().length > 0 ||
       Number(serie) !== (config.nfce_serie || 1) ||
       Number(nextNumber) !== (config.nfce_next_number || 1) ||
       defaultCfop !== (config.default_cfop || "5102") ||
@@ -217,18 +284,22 @@ const FiscalSettingsSection: React.FC<FiscalSettingsSectionProps> = ({ onDirtyCh
     );
   }, [
     config,
-    isEditing,
+    tenant,
     cnpj,
     razaoSocial,
-    nomeFantasia,
     ie,
     crt,
-    ibge,
+    cep,
+    street,
+    number,
+    complement,
+    neighborhood,
+    city,
+    uf,
     cscId,
     cscToken,
-    focusTokenHom,
-    providerOverride,
-    environment,
+    certFile,
+    certPassword,
     serie,
     nextNumber,
     defaultCfop,
@@ -236,7 +307,6 @@ const FiscalSettingsSection: React.FC<FiscalSettingsSectionProps> = ({ onDirtyCh
     defaultOrigem,
   ]);
 
-  // Notifica SettingsPage (para bloquear troca de aba) e navegador (beforeunload)
   useEffect(() => {
     onDirtyChange?.(isDirty);
     return () => onDirtyChange?.(false);
@@ -252,7 +322,191 @@ const FiscalSettingsSection: React.FC<FiscalSettingsSectionProps> = ({ onDirtyCh
     return () => window.removeEventListener("beforeunload", handleBeforeUnload);
   }, [isDirty]);
 
-  // Auto-save imediato dos switches (impossível esquecer de salvar!)
+  const handleCepChange = async (rawValue: string) => {
+    const masked = maskCep(rawValue);
+    setCep(masked);
+    clearFieldError("cep");
+    const digits = onlyDigits(masked);
+
+    if (digits.length === 8 && digits !== lastFetchedCepRef.current) {
+      lastFetchedCepRef.current = digits;
+      setLoadingCep(true);
+      try {
+        const addr = await getAddressByCep(digits);
+        if (addr.street) {
+          setStreet(addr.street);
+          clearFieldError("street");
+        }
+        if (addr.neighborhood) {
+          setNeighborhood(addr.neighborhood);
+          clearFieldError("neighborhood");
+        }
+        if (addr.city) {
+          setCity(addr.city);
+          clearFieldError("city");
+        }
+        if (addr.state) {
+          setUf(addr.state.toUpperCase());
+          clearFieldError("uf");
+        }
+        if (addr.ibge) setIbgeSilent(addr.ibge);
+      } catch {
+        toast.warning("Não foi possível localizar esse CEP automaticamente. Preencha o endereço manualmente.");
+      } finally {
+        setLoadingCep(false);
+      }
+    }
+  };
+
+  const handleActivateNow = async () => {
+    setActivating(true);
+    try {
+      await activateFiscalAddon("nfce_starter");
+      toast.success("Módulo Cupom Fiscal (NFC-e) ativado gratuitamente!");
+      await fetchAll();
+    } catch (error) {
+      toast.error(extractFiscalErrorMessage(error, "Erro ao ativar módulo fiscal."));
+    } finally {
+      setActivating(false);
+    }
+  };
+
+  const validateForm = (): FieldErrorMap => {
+    const errors: FieldErrorMap = {};
+    const isMock = config?.effective_provider === "mock";
+    const cleanCnpj = onlyDigits(cnpj);
+
+    if (cleanCnpj.length !== 14) {
+      errors.cnpj = "Informe o CNPJ com 14 dígitos.";
+    } else if (!isMock && !isValidCnpjClient(cleanCnpj)) {
+      errors.cnpj = "CNPJ inválido. Confira os números digitados.";
+    }
+
+    if (!onlyDigits(ie)) {
+      errors.ie = "Informe a Inscrição Estadual (obrigatória para NFC-e).";
+    }
+
+    if (!razaoSocial.trim()) {
+      errors.razaoSocial = "Informe a Razão Social da empresa.";
+    }
+
+    if (onlyDigits(cep).length !== 8) {
+      errors.cep = "Informe um CEP válido (8 dígitos).";
+    }
+    if (!street.trim()) {
+      errors.street = "Informe a rua / logradouro.";
+    }
+    if (!number.trim()) {
+      errors.number = "Informe o número.";
+    }
+    if (!neighborhood.trim()) {
+      errors.neighborhood = "Informe o bairro.";
+    }
+    if (!city.trim()) {
+      errors.city = "Informe a cidade.";
+    }
+    if (uf.trim().length !== 2) {
+      errors.uf = "Selecione a UF.";
+    }
+
+    if (!isMock) {
+      if (!cscId.trim()) {
+        errors.cscId = "Informe o ID do CSC (ex: 000001).";
+      }
+      if (!cscToken.trim() && !config?.has_csc_token) {
+        errors.cscToken = "Informe o Código CSC gerado na SEFAZ.";
+      }
+
+      const hasExistingCert = Boolean(config?.has_certificate);
+      if (!hasExistingCert && !certFile) {
+        errors.certFile = "Selecione o arquivo do Certificado Digital A1 (.pfx).";
+      }
+      if (!hasExistingCert && !certPassword.trim()) {
+        errors.certPassword = "Digite a senha do Certificado Digital A1.";
+      }
+    }
+
+    if (certFile && !certPassword.trim()) {
+      errors.certPassword = "Digite a senha do arquivo .pfx selecionado.";
+    }
+    if (!certFile && certPassword.trim()) {
+      errors.certFile = "Selecione o arquivo .pfx/.p12 correspondente à senha.";
+    }
+
+    return errors;
+  };
+
+  const handleSaveAndSync = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+
+    const errors = validateForm();
+    if (Object.keys(errors).length > 0) {
+      setFieldErrors(errors);
+      toast.error("Preencha os campos destacados em vermelho antes de sincronizar.");
+      return;
+    }
+
+    setFieldErrors({});
+    setSyncing(true);
+    try {
+      const cleanCnpj = onlyDigits(cnpj);
+      const synced = await setupAndSyncFiscalConfig(
+        {
+          cnpj: cleanCnpj,
+          razao_social: razaoSocial.trim(),
+          inscricao_estadual: onlyDigits(ie),
+          regime_tributario: crt,
+          ...(ibgeSilent.length === 7 ? { codigo_municipio_ibge: ibgeSilent } : {}),
+          cep: onlyDigits(cep),
+          street: street.trim(),
+          number: number.trim(),
+          complement: complement.trim() || null,
+          neighborhood: neighborhood.trim(),
+          city: city.trim(),
+          state: uf.trim().toUpperCase(),
+          csc_id: cscId.trim() || null,
+          ...(cscToken.trim() ? { csc_token: cscToken.trim() } : {}),
+          nfce_serie: Number(serie) || 1,
+          nfce_next_number: Number(nextNumber) || 1,
+          default_cfop: defaultCfop || "5102",
+          default_csosn: defaultCsosn || "102",
+          default_origem: defaultOrigem || "0",
+          auto_emit_on_sale: autoEmit,
+        },
+        certFile,
+        certPassword.trim() || null
+      );
+
+      setCertFile(null);
+      setCertPassword("");
+      populateForm(synced);
+      checkAuth().catch(() => { });
+      toast.success(
+        synced.has_certificate && synced.certificate_expires_at
+          ? `Loja sincronizada e pronta para emitir no PDV! Certificado válido até ${dayjs(synced.certificate_expires_at).format("DD/MM/YYYY")}.`
+          : "Loja sincronizada e pronta para emitir cupons no PDV!"
+      );
+    } catch (error: any) {
+      const errCode = error?.response?.data?.detail?.error_code;
+      const errMsg = extractFiscalErrorMessage(
+        error,
+        "Não foi possível salvar e sincronizar os dados fiscais."
+      );
+      if (errCode === "INVALID_TENANT_CNPJ") setFieldErrors({ cnpj: errMsg });
+      else if (errCode === "MISSING_IE") setFieldErrors({ ie: errMsg });
+      else if (errCode === "MISSING_RAZAO_SOCIAL") setFieldErrors({ razaoSocial: errMsg });
+      else if (errCode === "MISSING_CSC") setFieldErrors({ cscId: errMsg, cscToken: errMsg });
+      else if (errCode === "INVALID_CERTIFICATE_PASSWORD" || errCode === "MISSING_CERTIFICATE_PASSWORD")
+        setFieldErrors({ certPassword: errMsg });
+      else if (errCode === "CERTIFICATE_EXPIRED" || errCode === "MISSING_CERTIFICATE" || errCode === "INVALID_CERTIFICATE")
+        setFieldErrors({ certFile: errMsg });
+
+      toast.error(errMsg);
+    } finally {
+      setSyncing(false);
+    }
+  };
+
   const handleToggleEnabled = async (checked: boolean) => {
     setIsEnabled(checked);
     setSavingToggle("enabled");
@@ -261,9 +515,7 @@ const FiscalSettingsSection: React.FC<FiscalSettingsSectionProps> = ({ onDirtyCh
       setConfig(updated);
       setIsEnabled(updated.is_enabled);
       toast.success(
-        checked
-          ? "Emissão de NFC-e ativada no PDV!"
-          : "Emissão de NFC-e desativada no PDV."
+        checked ? "Emissão de NFC-e ativada no PDV!" : "Emissão de NFC-e desativada no PDV."
       );
     } catch (error) {
       setIsEnabled(!checked);
@@ -290,103 +542,6 @@ const FiscalSettingsSection: React.FC<FiscalSettingsSectionProps> = ({ onDirtyCh
       toast.error(extractFiscalErrorMessage(error, "Não foi possível atualizar esta opção."));
     } finally {
       setSavingToggle(null);
-    }
-  };
-
-  const handleFetchIbgeFromCep = async () => {
-    const cep = onlyDigits(tenant?.cep || "");
-    if (cep.length !== 8) {
-      toast.warning("Cadastre o CEP da loja na aba Geral primeiro para buscar o código IBGE automaticamente.");
-      return;
-    }
-    setLoadingIbge(true);
-    try {
-      const address = await getAddressByCep(cep);
-      if (address.ibge) {
-        setIbge(address.ibge);
-        toast.success(`Código IBGE preenchido: ${address.ibge} (${address.city}/${address.state})`);
-      } else {
-        toast.warning("Não foi possível localizar o código IBGE para este CEP.");
-      }
-    } catch {
-      toast.error("Erro ao consultar o CEP da loja.");
-    } finally {
-      setLoadingIbge(false);
-    }
-  };
-
-  const handleActivateNow = async () => {
-    setActivating(true);
-    try {
-      await activateFiscalAddon("nfce_starter");
-      toast.success("Módulo Cupom Fiscal (NFC-e) ativado gratuitamente!");
-      await fetchAll();
-    } catch (error) {
-      toast.error(extractFiscalErrorMessage(error, "Erro ao ativar módulo fiscal."));
-    } finally {
-      setActivating(false);
-    }
-  };
-
-  const handleDiscardChanges = () => {
-    if (config) {
-      populateForm(config);
-    }
-    setIsEditing(false);
-  };
-
-  const handleSaveConfig = async (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
-    setSaving(true);
-    try {
-      const updated = await updateFiscalConfig({
-        is_enabled: isEnabled,
-        auto_emit_on_sale: autoEmit,
-        environment,
-        provider_override: providerOverride,
-        cnpj,
-        razao_social: razaoSocial,
-        nome_fantasia: nomeFantasia || null,
-        inscricao_estadual: ie,
-        regime_tributario: crt,
-        codigo_municipio_ibge: ibge,
-        csc_id: cscId || null,
-        ...(cscToken.trim() ? { csc_token: cscToken.trim() } : {}),
-        ...(focusTokenHom.trim() ? { focus_token_homologacao: focusTokenHom.trim() } : {}),
-        nfce_serie: Number(serie) || 1,
-        nfce_next_number: Number(nextNumber) || 1,
-        default_cfop: defaultCfop || "5102",
-        default_csosn: defaultCsosn || "102",
-        default_origem: defaultOrigem || "0",
-      });
-      populateForm(updated);
-      setIsEditing(false);
-      toast.success("Configurações fiscais salvas com sucesso!");
-    } catch (error) {
-      toast.error(extractFiscalErrorMessage(error, "Erro ao salvar configurações fiscais."));
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleUploadCertificate = async () => {
-    if (!certFile || !certPassword.trim()) {
-      toast.error("Selecione o arquivo .pfx/.p12 e informe a senha do certificado.");
-      return;
-    }
-    setUploadingCert(true);
-    try {
-      const res = await uploadFiscalCertificate(certFile, certPassword);
-      toast.success(
-        `Certificado A1 validado! Válido até ${dayjs(res.certificate_expires_at).format("DD/MM/YYYY")}.`
-      );
-      setCertFile(null);
-      setCertPassword("");
-      await fetchAll();
-    } catch (error) {
-      toast.error(extractFiscalErrorMessage(error, "Erro ao validar certificado digital."));
-    } finally {
-      setUploadingCert(false);
     }
   };
 
@@ -456,11 +611,11 @@ const FiscalSettingsSection: React.FC<FiscalSettingsSectionProps> = ({ onDirtyCh
             <Receipt size={28} />
           </Box>
           <Typography variant="h6" fontWeight={800}>
-            Módulo Cupom Fiscal (NFC-e) inativo
+            Cupom Fiscal (NFC-e) inativo
           </Typography>
           <Typography variant="body2" color="text.secondary">
-            Ative o pacote Cupom Fiscal (NFC-e) sem custo adicional (R$ 0,00/mês) para configurar
-            seus dados fiscais e emitir cupons oficiais nas vendas de produtos.
+            Ative gratuitamente o módulo de Cupom Fiscal (NFC-e) para configurar os dados da sua
+            loja e emitir cupons oficiais nas vendas de produtos.
           </Typography>
           <Button
             variant="contained"
@@ -475,171 +630,575 @@ const FiscalSettingsSection: React.FC<FiscalSettingsSectionProps> = ({ onDirtyCh
               "&:hover": { bgcolor: "#252869" },
             }}
           >
-            {activating ? "Ativando..." : "Ativar Cupom Fiscal (R$ 0,00)"}
+            {activating ? "Ativando..." : "Ativar Cupom Fiscal (Grátis)"}
           </Button>
         </Stack>
       </Paper>
     );
   }
 
-  const isMockActive = providerOverride === "mock";
-
   return (
-    <Stack spacing={3} sx={{ pb: isDirty ? 10 : 2 }}>
-      {/* Banner compacto de status/ambiente */}
-      <Alert
-        severity={
-          isMockActive
-            ? "info"
-            : config.environment === "producao"
-            ? "success"
-            : "warning"
-        }
-        icon={isMockActive ? <ShieldCheck size={20} /> : <Receipt size={20} />}
-        sx={{ borderRadius: 3 }}
-      >
-        <Typography variant="body2" fontWeight={700}>
-          {isMockActive
-            ? "Modo Simulação (Mock) ativo — sem valor fiscal (ideal para testar o PDV)"
-            : config.environment === "producao"
-            ? "Focus NFe — Produção (cupons com validade fiscal real)"
-            : "Focus NFe — Homologação SEFAZ (sandbox gratuito sem valor fiscal)"}
-        </Typography>
-        <Typography variant="caption" color="text.secondary">
-          {isMockActive
-            ? "Não precisa de certificado A1 nem CSC neste modo. Para conectar no sandbox real da Focus NFe, clique em Editar Dados Fiscais > Configurações Avançadas."
-            : "Emissões conectadas diretamente à API da Focus NFe."}
-        </Typography>
-      </Alert>
+    <Stack spacing={3} sx={{ pb: 3 }}>
+      {/* CARD 1: Fluxo único e simples — Dados + Endereço + Certificado + Botão Sincronizar */}
+      <Paper sx={{ p: { xs: 2.5, sm: 3.5 }, borderRadius: 4 }}>
+        <form onSubmit={handleSaveAndSync}>
+          <Stack spacing={3}>
+            {/* Cabeçalho */}
+            <Box
+              sx={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "flex-start",
+                flexWrap: "wrap",
+                gap: 1.5,
+              }}
+            >
+              <Box>
+                <Typography variant="h6" fontWeight={800}>
+                  Configuração do Cupom Fiscal (NFC-e)
+                </Typography>
+                <Typography variant="body2" color="text.secondary">
+                  Preencha os dados da sua empresa, anexe o certificado digital e clique em{" "}
+                  <strong>Salvar e Sincronizar</strong>.
+                </Typography>
+              </Box>
 
-      {/* Checklist de pendência */}
-      {!config.is_ready_to_emit && config.missing_requirements.length > 0 && (
-        <Alert severity="warning" icon={<AlertTriangle size={20} />} sx={{ borderRadius: 3 }}>
-          <Typography variant="body2" fontWeight={700}>
-            Pendência para começar a emitir:
-          </Typography>
-          <Typography variant="caption">{config.missing_requirements[0]}</Typography>
-        </Alert>
-      )}
-
-      {/* CARD 1: Controles Rápidos no PDV (salvam automaticamente!) */}
-      <Paper sx={{ p: { xs: 2.5, sm: 3 }, borderRadius: 4 }}>
-        <Stack spacing={2}>
-          <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 1 }}>
-            <Box>
-              <Typography variant="subtitle1" fontWeight={800}>
-                Ativação no PDV
-              </Typography>
-              <Typography variant="caption" color="text.secondary">
-                Alterações abaixo são salvas automaticamente
-              </Typography>
-            </Box>
-            <Chip
-              size="small"
-              icon={config.is_ready_to_emit ? <CheckCircle2 size={14} /> : <AlertTriangle size={14} />}
-              label={config.is_ready_to_emit ? "Pronto para emitir" : "Configuração pendente"}
-              color={config.is_ready_to_emit ? "success" : "warning"}
-              sx={{ fontWeight: 700 }}
-            />
-          </Box>
-
-          <Divider />
-
-          <Stack spacing={2}>
-            <FormControlLabel
-              control={
-                <Switch
-                  checked={isEnabled}
-                  disabled={savingToggle !== null}
-                  onChange={(e) => handleToggleEnabled(e.target.checked)}
-                  color="primary"
+              <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
+                {config.environment === "homologacao" && (
+                  <Chip
+                    size="small"
+                    variant="outlined"
+                    color="info"
+                    label="Modo Testes (Homologação)"
+                    sx={{ fontWeight: 700 }}
+                  />
+                )}
+                <Chip
+                  size="small"
+                  icon={
+                    config.is_ready_to_emit ? (
+                      <CheckCircle2 size={14} />
+                    ) : (
+                      <AlertTriangle size={14} />
+                    )
+                  }
+                  label={
+                    config.is_ready_to_emit
+                      ? "Pronto para emitir"
+                      : config.focus_company_synced && !config.is_enabled
+                        ? "Pausado no PDV"
+                        : "Pendente de configuração"
+                  }
+                  color={
+                    config.is_ready_to_emit
+                      ? "success"
+                      : config.focus_company_synced && !config.is_enabled
+                        ? "default"
+                        : "warning"
+                  }
+                  sx={{ fontWeight: 700 }}
                 />
-              }
-              label={
-                <Box>
-                  <Typography variant="body2" fontWeight={700}>
-                    Ativar Cupom Fiscal (NFC-e) no PDV
-                  </Typography>
-                  <Typography variant="caption" color="text.secondary">
-                    Quando ligado, permite emitir NFC-e nas vendas de produtos
-                  </Typography>
-                </Box>
-              }
-            />
+              </Stack>
+            </Box>
 
-            {isEnabled && (
+            <Divider />
+
+            {/* SEÇÃO 1: Dados da Empresa */}
+            <Stack spacing={2}>
+              <Stack direction="row" spacing={1} alignItems="center">
+                <Building2 size={18} color="#313485" />
+                <Typography variant="subtitle2" fontWeight={800}>
+                  1. Dados da Empresa
+                </Typography>
+              </Stack>
+
               <Box
                 sx={{
-                  p: 1.8,
-                  borderRadius: 2.5,
-                  bgcolor: "#F8FAFC",
-                  border: "1px solid #E2E8F0",
+                  display: "grid",
+                  gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" },
+                  gap: 2,
+                }}
+              >
+                <FormControl fullWidth>
+                  <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>CNPJ</FormLabel>
+                  <CustomTextField
+                    value={cnpj}
+                    onChange={(e) => {
+                      setCnpj(maskCnpj(e.target.value));
+                      clearFieldError("cnpj");
+                    }}
+                    placeholder="00.000.000/0001-00"
+                    error={Boolean(fieldErrors.cnpj)}
+                    helperText={fieldErrors.cnpj}
+                  />
+                </FormControl>
+
+                <FormControl fullWidth>
+                  <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>
+                    Inscrição Estadual (IE)
+                  </FormLabel>
+                  <CustomTextField
+                    value={ie}
+                    onChange={(e) => {
+                      setIe(e.target.value.replace(/\D/g, ""));
+                      clearFieldError("ie");
+                    }}
+                    placeholder="Somente números"
+                    error={Boolean(fieldErrors.ie)}
+                    helperText={fieldErrors.ie}
+                  />
+                </FormControl>
+
+                <FormControl fullWidth>
+                  <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>Razão Social</FormLabel>
+                  <CustomTextField
+                    value={razaoSocial}
+                    onChange={(e) => {
+                      setRazaoSocial(e.target.value);
+                      clearFieldError("razaoSocial");
+                    }}
+                    placeholder="PETSHOP EXEMPLO LTDA"
+                    error={Boolean(fieldErrors.razaoSocial)}
+                    helperText={fieldErrors.razaoSocial}
+                  />
+                </FormControl>
+
+                <FormControl fullWidth>
+                  <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>Regime Tributário</FormLabel>
+                  <Select
+                    size="small"
+                    value={crt}
+                    onChange={(e) => setCrt(Number(e.target.value) as 1 | 2 | 3)}
+                    sx={{ borderRadius: 2 }}
+                  >
+                    <MenuItem value={1}>Simples Nacional</MenuItem>
+                    <MenuItem value={2}>Simples Nacional (Excesso Sublimite)</MenuItem>
+                    <MenuItem value={3}>Lucro Presumido / Lucro Real</MenuItem>
+                  </Select>
+                </FormControl>
+              </Box>
+            </Stack>
+
+            <Divider />
+
+            {/* SEÇÃO 2: Endereço da Loja */}
+            <Stack spacing={2}>
+              <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between">
+                <Stack direction="row" spacing={1} alignItems="center">
+                  <MapPin size={18} color="#313485" />
+                  <Typography variant="subtitle2" fontWeight={800}>
+                    2. Endereço da Loja
+                  </Typography>
+                </Stack>
+                {loadingCep && (
+                  <Stack direction="row" spacing={0.8} alignItems="center">
+                    <CircularProgress size={14} />
+                    <Typography variant="caption" color="text.secondary">
+                      Buscando CEP...
+                    </Typography>
+                  </Stack>
+                )}
+              </Stack>
+
+              <Box
+                sx={{
+                  display: "grid",
+                  gridTemplateColumns: { xs: "1fr", sm: "1fr 2fr 1fr" },
+                  gap: 2,
+                }}
+              >
+                <FormControl fullWidth>
+                  <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>CEP</FormLabel>
+                  <CustomTextField
+                    value={cep}
+                    onChange={(e) => handleCepChange(e.target.value)}
+                    placeholder="00000-000"
+                    error={Boolean(fieldErrors.cep)}
+                    helperText={fieldErrors.cep}
+                  />
+                </FormControl>
+
+                <FormControl fullWidth>
+                  <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>Rua / Logradouro</FormLabel>
+                  <CustomTextField
+                    value={street}
+                    onChange={(e) => {
+                      setStreet(e.target.value);
+                      clearFieldError("street");
+                    }}
+                    placeholder="Ex: Rua das Flores"
+                    error={Boolean(fieldErrors.street)}
+                    helperText={fieldErrors.street}
+                  />
+                </FormControl>
+
+                <FormControl fullWidth>
+                  <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>Número</FormLabel>
+                  <CustomTextField
+                    value={number}
+                    onChange={(e) => {
+                      setNumber(e.target.value);
+                      clearFieldError("number");
+                    }}
+                    placeholder="Ex: 120"
+                    error={Boolean(fieldErrors.number)}
+                    helperText={fieldErrors.number}
+                  />
+                </FormControl>
+              </Box>
+
+              <Box
+                sx={{
+                  display: "grid",
+                  gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr 1fr 110px" },
+                  gap: 2,
+                }}
+              >
+                <FormControl fullWidth>
+                  <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>
+                    Complemento (opcional)
+                  </FormLabel>
+                  <CustomTextField
+                    value={complement}
+                    onChange={(e) => setComplement(e.target.value)}
+                    placeholder="Ex: Loja 2"
+                  />
+                </FormControl>
+
+                <FormControl fullWidth>
+                  <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>Bairro</FormLabel>
+                  <CustomTextField
+                    value={neighborhood}
+                    onChange={(e) => {
+                      setNeighborhood(e.target.value);
+                      clearFieldError("neighborhood");
+                    }}
+                    placeholder="Ex: Centro"
+                    error={Boolean(fieldErrors.neighborhood)}
+                    helperText={fieldErrors.neighborhood}
+                  />
+                </FormControl>
+
+                <FormControl fullWidth>
+                  <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>Cidade</FormLabel>
+                  <CustomTextField
+                    value={city}
+                    onChange={(e) => {
+                      setCity(e.target.value);
+                      clearFieldError("city");
+                    }}
+                    placeholder="Ex: São Paulo"
+                    error={Boolean(fieldErrors.city)}
+                    helperText={fieldErrors.city}
+                  />
+                </FormControl>
+
+                <FormControl fullWidth error={Boolean(fieldErrors.uf)}>
+                  <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>UF</FormLabel>
+                  <Select
+                    size="small"
+                    value={uf}
+                    displayEmpty
+                    onChange={(e) => {
+                      setUf(String(e.target.value));
+                      clearFieldError("uf");
+                    }}
+                    sx={{ borderRadius: 2 }}
+                  >
+                    <MenuItem value="">UF</MenuItem>
+                    {BRAZIL_STATES.map((st) => (
+                      <MenuItem key={st} value={st}>
+                        {st}
+                      </MenuItem>
+                    ))}
+                  </Select>
+                  {fieldErrors.uf && <FormHelperText>{fieldErrors.uf}</FormHelperText>}
+                </FormControl>
+              </Box>
+            </Stack>
+
+            <Divider />
+
+            {/* SEÇÃO 3: Certificado Digital A1 & CSC (dados do contador) */}
+            <Stack spacing={2}>
+              <Box
+                sx={{
                   display: "flex",
                   justifyContent: "space-between",
                   alignItems: "center",
                   flexWrap: "wrap",
-                  gap: 1.5,
+                  gap: 1,
                 }}
               >
-                <Box>
-                  <Typography variant="body2" fontWeight={700}>
-                    Comportamento padrão ao cobrar no caixa
+                <Stack direction="row" spacing={1} alignItems="center">
+                  <FileKey2 size={18} color="#313485" />
+                  <Typography variant="subtitle2" fontWeight={800}>
+                    3. Certificado Digital A1 e Código CSC
                   </Typography>
-                  <Typography variant="caption" color="text.secondary">
-                    {autoEmit
-                      ? "Automático: o cupom já vem marcado para emitir (o caixa pode desmarcar se não quiser)."
-                      : "Manual: vem desmarcado e o caixa só ativa quando o cliente pedir cupom fiscal."}
-                  </Typography>
-                </Box>
-                <Stack direction="row" spacing={1}>
-                  <Button
-                    size="small"
-                    variant={autoEmit ? "contained" : "outlined"}
-                    disabled={savingToggle !== null}
-                    onClick={() => !autoEmit && handleToggleAutoEmit(true)}
-                    sx={{
-                      borderRadius: 2,
-                      fontWeight: 700,
-                      ...(autoEmit ? { bgcolor: "#313485", "&:hover": { bgcolor: "#252869" } } : {}),
-                    }}
-                  >
-                    Automático
-                  </Button>
-                  <Button
-                    size="small"
-                    variant={!autoEmit ? "contained" : "outlined"}
-                    disabled={savingToggle !== null}
-                    onClick={() => autoEmit && handleToggleAutoEmit(false)}
-                    sx={{
-                      borderRadius: 2,
-                      fontWeight: 700,
-                      ...(!autoEmit ? { bgcolor: "#313485", "&:hover": { bgcolor: "#252869" } } : {}),
-                    }}
-                  >
-                    Manual
-                  </Button>
                 </Stack>
+
+                {config.has_certificate && config.certificate_expires_at && (
+                  <Chip
+                    size="small"
+                    color={(config.certificate_days_remaining ?? 0) <= 30 ? "warning" : "success"}
+                    label={`Certificado válido até ${dayjs(config.certificate_expires_at).format("DD/MM/YYYY")} (${config.certificate_days_remaining}d)`}
+                    sx={{ fontWeight: 700 }}
+                  />
+                )}
               </Box>
-            )}
+
+              {config.certificate_subject && (
+                <Typography variant="caption" color="text.secondary">
+                  Certificado atual: <strong>{config.certificate_subject}</strong> — só precisa
+                  selecionar um novo arquivo se quiser trocar ou renovar.
+                </Typography>
+              )}
+
+              <Box
+                sx={{
+                  display: "grid",
+                  gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" },
+                  gap: 2,
+                }}
+              >
+                <FormControl fullWidth error={Boolean(fieldErrors.certFile)}>
+                  <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>
+                    Certificado Digital A1 (.pfx ou .p12){" "}
+
+                  </FormLabel>
+                  <Button
+                    component="label"
+                    variant="outlined"
+                    color={fieldErrors.certFile ? "error" : "primary"}
+                    startIcon={<Upload size={16} />}
+                    sx={{ justifyContent: "flex-start", borderRadius: 2, py: 1, fontWeight: 600 }}
+                  >
+                    {certFile
+                      ? certFile.name
+                      : config.has_certificate
+                        ? "Trocar arquivo .pfx (opcional)"
+                        : "Selecionar arquivo .pfx"}
+                    <input
+                      type="file"
+                      accept=".pfx,.p12"
+                      hidden
+                      onChange={(e) => {
+                        setCertFile(e.target.files?.[0] || null);
+                        clearFieldError("certFile");
+                      }}
+                    />
+                  </Button>
+                  {fieldErrors.certFile && (
+                    <FormHelperText>{fieldErrors.certFile}</FormHelperText>
+                  )}
+                </FormControl>
+
+                <FormControl fullWidth>
+                  <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>
+                    Senha do Certificado{" "}
+                  </FormLabel>
+                  <CustomTextField
+                    type="password"
+                    value={certPassword}
+                    onChange={(e) => {
+                      setCertPassword(e.target.value);
+                      clearFieldError("certPassword");
+                    }}
+                    placeholder={
+                      config.has_certificate
+                        ? "Informe apenas se estiver trocando o certificado"
+                        : "Digite a senha do .pfx"
+                    }
+                    error={Boolean(fieldErrors.certPassword)}
+                    helperText={fieldErrors.certPassword}
+                  />
+                </FormControl>
+
+                <FormControl fullWidth>
+                  <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>ID do CSC (SEFAZ)</FormLabel>
+                  <CustomTextField
+                    value={cscId}
+                    onChange={(e) => {
+                      setCscId(e.target.value);
+                      clearFieldError("cscId");
+                    }}
+                    placeholder="Ex: 000001"
+                    error={Boolean(fieldErrors.cscId)}
+                    helperText={fieldErrors.cscId}
+                  />
+                </FormControl>
+
+                <FormControl fullWidth>
+                  <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>
+                    Código CSC{" "}
+                    {config.has_csc_token
+                      ? `(salvo: ${config.csc_token_masked} — opcional para manter)`
+                      : ""}
+                  </FormLabel>
+                  <CustomTextField
+                    type="password"
+                    value={cscToken}
+                    onChange={(e) => {
+                      setCscToken(e.target.value);
+                      clearFieldError("cscToken");
+                    }}
+                    placeholder={
+                      config.has_csc_token
+                        ? "Deixe em branco para manter o código atual"
+                        : "Código CSC fornecido pelo contador / SEFAZ"
+                    }
+                    error={Boolean(fieldErrors.cscToken)}
+                    helperText={fieldErrors.cscToken}
+                  />
+                </FormControl>
+              </Box>
+            </Stack>
+
+            {/* Accordion opcional: Configurações do Contador */}
+            <Box
+              sx={{
+                border: "1px solid #E2E8F0",
+                borderRadius: 3,
+                overflow: "hidden",
+              }}
+            >
+              <Box
+                onClick={() => setShowAccountantOptions((prev) => !prev)}
+                sx={{
+                  px: 2,
+                  py: 1.4,
+                  bgcolor: "#F8FAFC",
+                  cursor: "pointer",
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                }}
+              >
+                <Stack direction="row" spacing={1} alignItems="center">
+                  <SlidersHorizontal size={16} color="#475569" />
+                  <Typography variant="body2" fontWeight={700} color="#334155">
+                    Configurações do contador (opcional — Série, Numeração e Padrões Tributários)
+                  </Typography>
+                </Stack>
+                {showAccountantOptions ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
+              </Box>
+
+              <Collapse in={showAccountantOptions}>
+                <Stack spacing={2} sx={{ p: 2.5 }}>
+                  <Typography variant="caption" color="text.secondary">
+                    Já preenchido com os valores padrão do Simples Nacional. Só altere caso o seu
+                    contador oriente.
+                  </Typography>
+
+                  <Box
+                    sx={{
+                      display: "grid",
+                      gridTemplateColumns: { xs: "1fr", sm: "repeat(5, 1fr)" },
+                      gap: 2,
+                    }}
+                  >
+                    <FormControl fullWidth>
+                      <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>Série NFC-e</FormLabel>
+                      <CustomTextField
+                        type="number"
+                        value={serie}
+                        onChange={(e) => setSerie(Number(e.target.value))}
+                      />
+                    </FormControl>
+
+                    <FormControl fullWidth>
+                      <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>Próximo Nº</FormLabel>
+                      <CustomTextField
+                        type="number"
+                        value={nextNumber}
+                        onChange={(e) => setNextNumber(Number(e.target.value))}
+                      />
+                    </FormControl>
+
+                    <FormControl fullWidth>
+                      <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>CFOP Padrão</FormLabel>
+                      <CustomTextField
+                        value={defaultCfop}
+                        onChange={(e) =>
+                          setDefaultCfop(e.target.value.replace(/\D/g, "").slice(0, 4))
+                        }
+                        placeholder="5102"
+                      />
+                    </FormControl>
+
+                    <FormControl fullWidth>
+                      <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>CSOSN Padrão</FormLabel>
+                      <CustomTextField
+                        value={defaultCsosn}
+                        onChange={(e) =>
+                          setDefaultCsosn(e.target.value.replace(/\D/g, "").slice(0, 4))
+                        }
+                        placeholder="102"
+                      />
+                    </FormControl>
+
+                    <FormControl fullWidth>
+                      <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>Origem</FormLabel>
+                      <Select
+                        size="small"
+                        value={defaultOrigem}
+                        onChange={(e) => setDefaultOrigem(String(e.target.value))}
+                        sx={{ borderRadius: 2 }}
+                      >
+                        <MenuItem value="0">0 - Nacional</MenuItem>
+                        <MenuItem value="1">1 - Importação Direta</MenuItem>
+                        <MenuItem value="2">2 - Estrang. Mercado Interno</MenuItem>
+                      </Select>
+                    </FormControl>
+                  </Box>
+                </Stack>
+              </Collapse>
+            </Box>
+
+            {/* Botão Único Principal */}
+            <Box
+              sx={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                flexWrap: "wrap",
+                gap: 2,
+                pt: 0.5,
+              }}
+            >
+              <Typography variant="caption" color="text.secondary">
+                Seu certificado A1 e a senha são validados e transmitidos de forma criptografada.
+              </Typography>
+
+              <Button
+                type="submit"
+                variant="contained"
+                disabled={syncing}
+                startIcon={syncing ? <CircularProgress size={16} color="inherit" /> : <RefreshCw size={16} />}
+                sx={{
+                  bgcolor: "#313485",
+                  fontWeight: 700,
+                  px: 3.5,
+                  py: 1.2,
+                  borderRadius: 2.5,
+                  "&:hover": { bgcolor: "#252869" },
+                }}
+              >
+                {syncing
+                  ? "Sincronizando..."
+                  : config.focus_company_synced
+                    ? "Salvar e Sincronizar"
+                    : "Salvar e Sincronizar Loja"}
+              </Button>
+            </Box>
           </Stack>
-        </Stack>
+        </form>
       </Paper>
 
-      {/* CARD 2: Dados Fiscais Essenciais (Modo Visualização vs Modo Edição) */}
-      <Paper
-        sx={{
-          p: { xs: 2.5, sm: 3.5 },
-          borderRadius: 4,
-          border: isEditing ? "2px solid #313485" : "1px solid transparent",
-          boxShadow: isEditing
-            ? `0 0 0 4px ${alpha("#313485", 0.08)}`
-            : undefined,
-          transition: "border-color 0.2s, box-shadow 0.2s",
-        }}
-      >
-        <form onSubmit={handleSaveConfig}>
-          <Stack spacing={3}>
-            {/* Cabeçalho do Card com botão Editar ou Cancelar/Salvar */}
+      {/* CARD 2: Preferência no Caixa (PDV) — aparece assim que a loja já foi sincronizada */}
+      {(config.focus_company_synced || config.is_ready_to_emit) && (
+        <Paper sx={{ p: { xs: 2.5, sm: 3 }, borderRadius: 4 }}>
+          <Stack spacing={2}>
             <Box
               sx={{
                 display: "flex",
@@ -650,597 +1209,80 @@ const FiscalSettingsSection: React.FC<FiscalSettingsSectionProps> = ({ onDirtyCh
               }}
             >
               <Box>
-                <Stack direction="row" spacing={1} alignItems="center">
-                  <Typography variant="h6" fontWeight={800}>
-                    Dados Fiscais da Loja
-                  </Typography>
-                  {isEditing && (
-                    <Chip
-                      size="small"
-                      label={isDirty ? "Editando • Alterações não salvas" : "Modo de edição"}
-                      color={isDirty ? "warning" : "primary"}
-                      sx={{ fontWeight: 700, fontSize: "0.72rem" }}
-                    />
-                  )}
-                </Stack>
-                <Typography variant="body2" color="text.secondary">
-                  {isEditing
-                    ? "Edite os dados abaixo e clique em Salvar Alterações ao terminar."
-                    : "Apenas os dados obrigatórios exigidos pela SEFAZ para emissão de NFC-e."}
+                <Typography variant="subtitle1" fontWeight={800}>
+                  Emissão no Caixa (PDV)
+                </Typography>
+                <Typography variant="caption" color="text.secondary">
+                  {isEnabled
+                    ? autoEmit
+                      ? "Automático: o cupom fiscal já vem marcado ao cobrar (o caixa pode desmarcar se não quiser)."
+                      : "Manual: o cupom fiscal vem desmarcado e o caixa só ativa quando o cliente pedir."
+                    : "A emissão de cupons no caixa está pausada temporariamente."}
                 </Typography>
               </Box>
 
-              {!isEditing ? (
-                <Button
-                  variant="outlined"
-                  startIcon={<Edit2 size={16} />}
-                  onClick={() => setIsEditing(true)}
-                  sx={{
-                    borderColor: "#313485",
-                    color: "#313485",
-                    fontWeight: 700,
-                    borderRadius: 2,
-                    px: 2.5,
-                  }}
-                >
-                  Editar Dados Fiscais
-                </Button>
-              ) : (
-                <Stack direction="row" spacing={1.2}>
+              <Stack direction="row" spacing={1} alignItems="center">
+                {isEnabled ? (
+                  <>
+                    <Button
+                      size="small"
+                      variant={autoEmit ? "contained" : "outlined"}
+                      disabled={savingToggle !== null}
+                      onClick={() => !autoEmit && handleToggleAutoEmit(true)}
+                      sx={{
+                        borderRadius: 2,
+                        fontWeight: 700,
+                        ...(autoEmit ? { bgcolor: "#313485", "&:hover": { bgcolor: "#252869" } } : {}),
+                      }}
+                    >
+                      Automático
+                    </Button>
+                    <Button
+                      size="small"
+                      variant={!autoEmit ? "contained" : "outlined"}
+                      disabled={savingToggle !== null}
+                      onClick={() => autoEmit && handleToggleAutoEmit(false)}
+                      sx={{
+                        borderRadius: 2,
+                        fontWeight: 700,
+                        ...(!autoEmit ? { bgcolor: "#313485", "&:hover": { bgcolor: "#252869" } } : {}),
+                      }}
+                    >
+                      Manual
+                    </Button>
+                    <Button
+                      size="small"
+                      variant="text"
+                      disabled={savingToggle !== null}
+                      onClick={() => handleToggleEnabled(false)}
+                      sx={{ fontWeight: 600, color: "text.secondary", ml: 0.5 }}
+                    >
+                      Pausar
+                    </Button>
+                  </>
+                ) : (
                   <Button
-                    variant="outlined"
-                    disabled={saving}
-                    startIcon={<X size={16} />}
-                    onClick={handleDiscardChanges}
-                    sx={{ borderRadius: 2, fontWeight: 700 }}
-                  >
-                    Cancelar
-                  </Button>
-                  <Button
-                    type="submit"
+                    size="small"
                     variant="contained"
-                    disabled={saving || !isDirty}
-                    startIcon={<Save size={16} />}
+                    disabled={savingToggle !== null}
+                    onClick={() => handleToggleEnabled(true)}
                     sx={{
-                      bgcolor: "#313485",
-                      fontWeight: 700,
                       borderRadius: 2,
-                      px: 2.5,
+                      fontWeight: 700,
+                      bgcolor: "#313485",
                       "&:hover": { bgcolor: "#252869" },
                     }}
                   >
-                    {saving ? "Salvando..." : "Salvar Alterações"}
+                    Reativar no PDV
                   </Button>
-                </Stack>
-              )}
-            </Box>
-
-            <Divider />
-
-            {/* MODO LEITURA: Resumo limpo e fácil de conferir */}
-            {!isEditing ? (
-              <Stack spacing={2.5}>
-                <Box
-                  sx={{
-                    display: "grid",
-                    gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr", md: "repeat(3, 1fr)" },
-                    gap: 2.5,
-                  }}
-                >
-                  <Box>
-                    <Typography variant="caption" color="text.secondary" fontWeight={600}>
-                      CNPJ do Emitente
-                    </Typography>
-                    <Typography variant="body2" fontWeight={700}>
-                      {config.cnpj ? maskDocument(config.cnpj) : "Não informado"}
-                    </Typography>
-                  </Box>
-
-                  <Box>
-                    <Typography variant="caption" color="text.secondary" fontWeight={600}>
-                      Razão Social
-                    </Typography>
-                    <Typography variant="body2" fontWeight={700}>
-                      {config.razao_social || "Não informada"}
-                    </Typography>
-                  </Box>
-
-                  <Box>
-                    <Typography variant="caption" color="text.secondary" fontWeight={600}>
-                      Inscrição Estadual (IE)
-                    </Typography>
-                    <Typography variant="body2" fontWeight={700}>
-                      {config.inscricao_estadual || "Não informada"}
-                    </Typography>
-                  </Box>
-
-                  <Box>
-                    <Typography variant="caption" color="text.secondary" fontWeight={600}>
-                      Código IBGE do Município
-                    </Typography>
-                    <Typography variant="body2" fontWeight={700}>
-                      {config.codigo_municipio_ibge || "Não informado"}
-                    </Typography>
-                  </Box>
-
-                  <Box>
-                    <Typography variant="caption" color="text.secondary" fontWeight={600}>
-                      Regime Tributário
-                    </Typography>
-                    <Typography variant="body2" fontWeight={700}>
-                      {CRT_LABELS[config.regime_tributario] || "Simples Nacional"}
-                    </Typography>
-                  </Box>
-
-                  <Box>
-                    <Typography variant="caption" color="text.secondary" fontWeight={600}>
-                      Provedor / Série
-                    </Typography>
-                    <Typography variant="body2" fontWeight={700}>
-                      {config.effective_provider === "focus_nfe"
-                        ? `Focus NFe (${config.environment})`
-                        : "Simulação (Mock)"}{" "}
-                      • Série {config.nfce_serie} (Próx. #{config.nfce_next_number})
-                    </Typography>
-                  </Box>
-                </Box>
-
-                {config.effective_provider === "focus_nfe" && (
-                  <Box
-                    sx={{
-                      p: 1.5,
-                      borderRadius: 2.5,
-                      bgcolor: "#F8FAFC",
-                      border: "1px solid #E2E8F0",
-                      display: "flex",
-                      flexWrap: "wrap",
-                      gap: 2.5,
-                    }}
-                  >
-                    <Typography variant="caption" color="text.secondary">
-                      Token Homologação Focus:{" "}
-                      <strong>
-                        {config.has_focus_token_homologacao
-                          ? config.focus_token_homologacao_masked
-                          : "Não configurado"}
-                      </strong>
-                    </Typography>
-                    <Typography variant="caption" color="text.secondary">
-                      CSC SEFAZ:{" "}
-                      <strong>
-                        {config.csc_id && config.has_csc_token
-                          ? `ID ${config.csc_id} (${config.csc_token_masked})`
-                          : "Gerenciado no painel Focus / Não informado"}
-                      </strong>
-                    </Typography>
-                  </Box>
                 )}
               </Stack>
-            ) : (
-              /* MODO EDIÇÃO: Campos essenciais + avançados recolhíveis */
-              <Stack spacing={3}>
-                <Box
-                  sx={{
-                    display: "grid",
-                    gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" },
-                    gap: 2,
-                  }}
-                >
-                  <FormControl fullWidth>
-                    <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>CNPJ do Emitente</FormLabel>
-                    <CustomTextField
-                      value={cnpj}
-                      onChange={(e) => setCnpj(maskDocument(e.target.value))}
-                      placeholder="00.000.000/0001-00"
-                    />
-                  </FormControl>
-
-                  <FormControl fullWidth>
-                    <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>
-                      Inscrição Estadual (IE)
-                    </FormLabel>
-                    <CustomTextField
-                      value={ie}
-                      onChange={(e) => setIe(e.target.value.replace(/\D/g, ""))}
-                      placeholder="Somente números"
-                    />
-                  </FormControl>
-
-                  <FormControl fullWidth>
-                    <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>Razão Social</FormLabel>
-                    <CustomTextField
-                      value={razaoSocial}
-                      onChange={(e) => setRazaoSocial(e.target.value)}
-                      placeholder="PETSHOP EXEMPLO LTDA"
-                    />
-                  </FormControl>
-
-                  <FormControl fullWidth>
-                    <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>
-                      Regime Tributário (CRT)
-                    </FormLabel>
-                    <Select
-                      size="small"
-                      value={crt}
-                      onChange={(e) => setCrt(Number(e.target.value) as 1 | 2 | 3)}
-                      sx={{ borderRadius: 2 }}
-                    >
-                      <MenuItem value={1}>1 - Simples Nacional</MenuItem>
-                      <MenuItem value={2}>2 - Simples Nacional (Excesso Sublimite)</MenuItem>
-                      <MenuItem value={3}>3 - Regime Normal (Lucro Presumido / Real)</MenuItem>
-                    </Select>
-                  </FormControl>
-
-                  <FormControl fullWidth sx={{ gridColumn: { sm: "1 / -1" } }}>
-                    <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>
-                      Código IBGE do Município
-                    </FormLabel>
-                    <Stack direction={{ xs: "column", sm: "row" }} spacing={1.5}>
-                      <Box sx={{ flex: 1 }}>
-                        <CustomTextField
-                          value={ibge}
-                          onChange={(e) => setIbge(e.target.value.replace(/\D/g, "").slice(0, 7))}
-                          placeholder="7 dígitos — ex: 3550308 (São Paulo)"
-                        />
-                      </Box>
-                      <Button
-                        variant="outlined"
-                        disabled={loadingIbge}
-                        startIcon={<MapPin size={16} />}
-                        onClick={handleFetchIbgeFromCep}
-                        sx={{ borderRadius: 2, fontWeight: 600, whiteSpace: "nowrap" }}
-                      >
-                        {loadingIbge ? "Buscando..." : "Buscar pelo CEP da loja"}
-                      </Button>
-                    </Stack>
-                  </FormControl>
-                </Box>
-
-                {/* Credenciais SEFAZ/Focus — só exibidas quando Provedor = Focus NFe */}
-                {!isMockActive && (
-                  <>
-                    <Divider />
-                    <Stack spacing={2}>
-                      <Typography variant="subtitle2" fontWeight={800}>
-                        Conexão Focus NFe & SEFAZ
-                      </Typography>
-
-                      {environment === "homologacao" && (
-                        <FormControl fullWidth>
-                          <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>
-                            Token de Homologação da Empresa na Focus NFe{" "}
-                            {config.has_focus_token_homologacao
-                              ? `(salvo: ${config.focus_token_homologacao_masked})`
-                              : "(teste grátis direto)"}
-                          </FormLabel>
-                          <CustomTextField
-                            type="password"
-                            value={focusTokenHom}
-                            onChange={(e) => setFocusTokenHom(e.target.value)}
-                            placeholder={
-                              config.has_focus_token_homologacao
-                                ? "Deixe em branco para manter o token atual"
-                                : "Cole o Token de Homologação do painel Focus NFe"
-                            }
-                          />
-                          <Typography variant="caption" color="text.secondary" sx={{ mt: 0.4 }}>
-                            Se você cadastrou a loja + certificado + CSC direto no painel grátis da
-                            Focus, basta colar esse token aqui (não precisa preencher CSC abaixo).
-                          </Typography>
-                        </FormControl>
-                      )}
-
-                      <Box
-                        sx={{
-                          display: "grid",
-                          gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" },
-                          gap: 2,
-                        }}
-                      >
-                        <FormControl fullWidth>
-                          <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>
-                            ID do Token CSC (opcional se já está na Focus)
-                          </FormLabel>
-                          <CustomTextField
-                            value={cscId}
-                            onChange={(e) => setCscId(e.target.value)}
-                            placeholder="Ex: 000001"
-                          />
-                        </FormControl>
-
-                        <FormControl fullWidth>
-                          <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>
-                            Token CSC {config.has_csc_token ? `(salvo: ${config.csc_token_masked})` : ""}
-                          </FormLabel>
-                          <CustomTextField
-                            type="password"
-                            value={cscToken}
-                            onChange={(e) => setCscToken(e.target.value)}
-                            placeholder={
-                              config.has_csc_token
-                                ? "Deixe em branco para manter o atual"
-                                : "Código CSC gerado na SEFAZ"
-                            }
-                          />
-                        </FormControl>
-                      </Box>
-                    </Stack>
-                  </>
-                )}
-
-                {/* Configurações Avançadas (Recolhidas por padrão!) */}
-                <Box
-                  sx={{
-                    border: "1px solid #E2E8F0",
-                    borderRadius: 3,
-                    overflow: "hidden",
-                  }}
-                >
-                  <Box
-                    onClick={() => setShowAdvanced((prev) => !prev)}
-                    sx={{
-                      px: 2,
-                      py: 1.5,
-                      bgcolor: "#F8FAFC",
-                      cursor: "pointer",
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                    }}
-                  >
-                    <Stack direction="row" spacing={1} alignItems="center">
-                      <SlidersHorizontal size={16} color="#475569" />
-                      <Typography variant="body2" fontWeight={700} color="#334155">
-                        Configurações Avançadas (Provedor, Ambiente, Série e Padrões Tributários)
-                      </Typography>
-                    </Stack>
-                    {showAdvanced ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
-                  </Box>
-
-                  <Collapse in={showAdvanced}>
-                    <Stack spacing={2.5} sx={{ p: 2.5 }}>
-                      <Box
-                        sx={{
-                          display: "grid",
-                          gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" },
-                          gap: 2,
-                        }}
-                      >
-                        <FormControl fullWidth>
-                          <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>
-                            Provedor Fiscal
-                          </FormLabel>
-                          <Select
-                            size="small"
-                            value={providerOverride}
-                            onChange={(e) =>
-                              setProviderOverride(e.target.value as "mock" | "focus_nfe")
-                            }
-                            sx={{ borderRadius: 2 }}
-                          >
-                            <MenuItem value="mock">
-                              Simulação Local (Mock — sem conta externa)
-                            </MenuItem>
-                            <MenuItem value="focus_nfe">
-                              Focus NFe (Sandbox / Produção)
-                            </MenuItem>
-                          </Select>
-                        </FormControl>
-
-                        <FormControl fullWidth>
-                          <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>
-                            Ambiente SEFAZ
-                          </FormLabel>
-                          <Select
-                            size="small"
-                            value={environment}
-                            onChange={(e) =>
-                              setEnvironment(e.target.value as "homologacao" | "producao")
-                            }
-                            sx={{ borderRadius: 2 }}
-                          >
-                            <MenuItem value="homologacao">Homologação (Testes)</MenuItem>
-                            <MenuItem value="producao">Produção (Validade Fiscal)</MenuItem>
-                          </Select>
-                        </FormControl>
-
-                        <FormControl fullWidth>
-                          <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>
-                            Nome Fantasia (opcional)
-                          </FormLabel>
-                          <CustomTextField
-                            value={nomeFantasia}
-                            onChange={(e) => setNomeFantasia(e.target.value)}
-                            placeholder="Herda a Razão Social se vazio"
-                          />
-                        </FormControl>
-
-                        <Box sx={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 1.5 }}>
-                          <FormControl fullWidth>
-                            <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>Série NFC-e</FormLabel>
-                            <CustomTextField
-                              type="number"
-                              value={serie}
-                              onChange={(e) => setSerie(Number(e.target.value))}
-                            />
-                          </FormControl>
-                          <FormControl fullWidth>
-                            <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>
-                              Próximo Número
-                            </FormLabel>
-                            <CustomTextField
-                              type="number"
-                              value={nextNumber}
-                              onChange={(e) => setNextNumber(Number(e.target.value))}
-                            />
-                          </FormControl>
-                        </Box>
-                      </Box>
-
-                      <Divider />
-
-                      <Box
-                        sx={{
-                          display: "grid",
-                          gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr 1fr" },
-                          gap: 2,
-                        }}
-                      >
-                        <FormControl fullWidth>
-                          <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>CFOP Padrão</FormLabel>
-                          <CustomTextField
-                            value={defaultCfop}
-                            onChange={(e) =>
-                              setDefaultCfop(e.target.value.replace(/\D/g, "").slice(0, 4))
-                            }
-                            placeholder="5102"
-                          />
-                        </FormControl>
-
-                        <FormControl fullWidth>
-                          <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>CSOSN Padrão</FormLabel>
-                          <CustomTextField
-                            value={defaultCsosn}
-                            onChange={(e) =>
-                              setDefaultCsosn(e.target.value.replace(/\D/g, "").slice(0, 4))
-                            }
-                            placeholder="102"
-                          />
-                        </FormControl>
-
-                        <FormControl fullWidth>
-                          <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>
-                            Origem Padrão
-                          </FormLabel>
-                          <Select
-                            size="small"
-                            value={defaultOrigem}
-                            onChange={(e) => setDefaultOrigem(String(e.target.value))}
-                            sx={{ borderRadius: 2 }}
-                          >
-                            <MenuItem value="0">0 - Nacional</MenuItem>
-                            <MenuItem value="1">1 - Estrangeira (Importação Direta)</MenuItem>
-                            <MenuItem value="2">2 - Estrangeira (Mercado Interno)</MenuItem>
-                          </Select>
-                        </FormControl>
-                      </Box>
-                    </Stack>
-                  </Collapse>
-                </Box>
-              </Stack>
-            )}
-          </Stack>
-        </form>
-      </Paper>
-
-      {/* CARD 3: Certificado Digital A1 (.pfx) — exibido quando em Focus NFe */}
-      {!isMockActive && (
-        <Paper sx={{ p: { xs: 2.5, sm: 3.5 }, borderRadius: 4 }}>
-          <Stack spacing={2.5}>
-            <Box
-              sx={{
-                display: "flex",
-                justifyContent: "space-between",
-                alignItems: "center",
-                flexWrap: "wrap",
-                gap: 1,
-              }}
-            >
-              <Stack direction="row" spacing={1.2} alignItems="center">
-                <FileKey2 size={20} color="#313485" />
-                <Typography variant="h6" fontWeight={800}>
-                  Certificado Digital e-CNPJ A1 (.pfx)
-                </Typography>
-              </Stack>
-              {config.has_certificate && config.certificate_expires_at ? (
-                <Chip
-                  size="small"
-                  color={(config.certificate_days_remaining ?? 0) <= 30 ? "warning" : "success"}
-                  label={`Válido até ${dayjs(config.certificate_expires_at).format("DD/MM/YYYY")} (${config.certificate_days_remaining}d)`}
-                  sx={{ fontWeight: 700 }}
-                />
-              ) : config.has_focus_token_homologacao && environment === "homologacao" ? (
-                <Chip
-                  size="small"
-                  color="info"
-                  label="Opcional (usando certificado já enviado na Focus)"
-                  sx={{ fontWeight: 700 }}
-                />
-              ) : null}
             </Box>
-
-            {config.certificate_subject && (
-              <Typography variant="caption" color="text.secondary">
-                Titular atual: <strong>{config.certificate_subject}</strong>
-              </Typography>
-            )}
-
-            <Box
-              sx={{
-                display: "grid",
-                gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr auto" },
-                gap: 2,
-                alignItems: "end",
-              }}
-            >
-              <FormControl fullWidth>
-                <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>
-                  Arquivo (.pfx ou .p12)
-                </FormLabel>
-                <Button
-                  component="label"
-                  variant="outlined"
-                  startIcon={<Upload size={16} />}
-                  sx={{ justifyContent: "flex-start", borderRadius: 2, py: 1, fontWeight: 600 }}
-                >
-                  {certFile ? certFile.name : "Selecionar arquivo .pfx"}
-                  <input
-                    type="file"
-                    accept=".pfx,.p12"
-                    hidden
-                    onChange={(e) => setCertFile(e.target.files?.[0] || null)}
-                  />
-                </Button>
-              </FormControl>
-
-              <FormControl fullWidth>
-                <FormLabel sx={{ color: "text.primary", mb: 0.5 }}>
-                  Senha do Certificado
-                </FormLabel>
-                <CustomTextField
-                  type="password"
-                  value={certPassword}
-                  onChange={(e) => setCertPassword(e.target.value)}
-                  placeholder="Digite a senha do .pfx"
-                />
-              </FormControl>
-
-              <Button
-                variant="contained"
-                disabled={uploadingCert || !certFile || !certPassword.trim()}
-                onClick={handleUploadCertificate}
-                sx={{
-                  bgcolor: "#313485",
-                  fontWeight: 700,
-                  px: 3,
-                  py: 1.1,
-                  borderRadius: 2,
-                  "&:hover": { bgcolor: "#252869" },
-                }}
-              >
-                {uploadingCert ? "Validando..." : "Enviar A1"}
-              </Button>
-            </Box>
-
-            <Typography variant="caption" color="text.secondary">
-              O arquivo .pfx e a senha nunca são salvos em texto puro no banco — são validados e
-              enviados direto para o cofre criptografado da Focus NFe.
-            </Typography>
           </Stack>
         </Paper>
       )}
 
-      {/* CARD 4: Histórico de Cupons Fiscais Emitidos */}
+      {/* CARD 3: Histórico de Cupons Fiscais Emitidos */}
       <Paper sx={{ p: { xs: 2.5, sm: 3.5 }, borderRadius: 4 }}>
         <Stack spacing={2}>
           <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
@@ -1293,9 +1335,11 @@ const FiscalSettingsSection: React.FC<FiscalSettingsSectionProps> = ({ onDirtyCh
                           <Typography variant="body2" fontWeight={700}>
                             {doc.numero ? `#${doc.numero}` : "—"}
                           </Typography>
-                          <Typography variant="caption" color="text.secondary">
-                            {doc.provider === "mock" ? "Simulação" : doc.environment}
-                          </Typography>
+                          {doc.environment === "homologacao" && (
+                            <Typography variant="caption" color="text.secondary">
+                              Teste
+                            </Typography>
+                          )}
                         </TableCell>
                         <TableCell>Venda #{doc.sale_id}</TableCell>
                         <TableCell>
@@ -1374,80 +1418,6 @@ const FiscalSettingsSection: React.FC<FiscalSettingsSectionProps> = ({ onDirtyCh
           )}
         </Stack>
       </Paper>
-
-      {/* BARRA FIXA DE ALTERAÇÕES NÃO SALVAS */}
-      {isDirty && (
-        <Paper
-          elevation={8}
-          sx={{
-            position: "fixed",
-            bottom: 20,
-            left: "50%",
-            transform: "translateX(-50%)",
-            zIndex: 1200,
-            width: { xs: "calc(100% - 32px)", sm: "auto" },
-            minWidth: { sm: 480 },
-            px: 3,
-            py: 1.8,
-            borderRadius: 3,
-            bgcolor: "#1E1B4B",
-            color: "white",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 2,
-            flexWrap: "wrap",
-            boxShadow: "0 12px 32px rgba(15, 23, 42, 0.35)",
-          }}
-        >
-          <Stack direction="row" spacing={1.2} alignItems="center">
-            <AlertTriangle size={20} color="#FBBF24" />
-            <Box>
-              <Typography variant="body2" fontWeight={700} color="white">
-                Você tem alterações não salvas
-              </Typography>
-              <Typography variant="caption" sx={{ color: "#CBD5E1" }}>
-                Salve antes de sair para aplicar as novas configurações fiscais.
-              </Typography>
-            </Box>
-          </Stack>
-
-          <Stack direction="row" spacing={1.2}>
-            <Button
-              size="small"
-              variant="outlined"
-              disabled={saving}
-              onClick={handleDiscardChanges}
-              sx={{
-                color: "white",
-                borderColor: "rgba(255,255,255,0.35)",
-                fontWeight: 700,
-                borderRadius: 2,
-                "&:hover": { borderColor: "white", bgcolor: "rgba(255,255,255,0.08)" },
-              }}
-            >
-              Descartar
-            </Button>
-            <Button
-              size="small"
-              variant="contained"
-              disabled={saving}
-              startIcon={<Save size={15} />}
-              onClick={() => handleSaveConfig()}
-              sx={{
-                bgcolor: "#22C55E",
-                color: "#052E16",
-                fontWeight: 800,
-                borderRadius: 2,
-                px: 2.2,
-                "&:hover": { bgcolor: "#16A34A", color: "white" },
-              }}
-            >
-              {saving ? "Salvando..." : "Salvar Alterações"}
-            </Button>
-          </Stack>
-        </Paper>
-      )}
 
       {/* Dialog de Cancelamento de NFC-e */}
       <Dialog
