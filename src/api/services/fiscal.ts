@@ -34,6 +34,13 @@ export interface TenantFiscalConfig {
   inscricao_estadual: string | null;
   regime_tributario: 1 | 2 | 3;
   codigo_municipio_ibge: string | null;
+  cep: string | null;
+  street: string | null;
+  number: string | null;
+  complement: string | null;
+  neighborhood: string | null;
+  city: string | null;
+  state: string | null;
   csc_id: string | null;
   csc_token_masked: string | null;
   has_csc_token: boolean;
@@ -76,6 +83,14 @@ export interface TenantFiscalConfigUpdatePayload {
   default_cfop?: string;
   default_csosn?: string;
   default_origem?: string;
+  cep?: string | null;
+  street?: string | null;
+  number?: string | null;
+  complement?: string | null;
+  neighborhood?: string | null;
+  city?: string | null;
+  state?: string | null;
+  sync_now?: boolean;
 }
 
 export interface FiscalCertificateUploadResponse {
@@ -163,6 +178,27 @@ export const updateFiscalConfig = async (
   payload: TenantFiscalConfigUpdatePayload
 ): Promise<TenantFiscalConfig> => {
   const response = await apiClient.put<TenantFiscalConfig>("/api/v1/fiscal/config", payload);
+  return response.data;
+};
+
+export const setupAndSyncFiscalConfig = async (
+  payload: TenantFiscalConfigUpdatePayload,
+  certificateFile?: File | null,
+  certificatePassword?: string | null
+): Promise<TenantFiscalConfig> => {
+  const formData = new FormData();
+  formData.append("payload", JSON.stringify(payload));
+  if (certificateFile) {
+    formData.append("certificate_file", certificateFile);
+  }
+  if (certificatePassword) {
+    formData.append("certificate_password", certificatePassword);
+  }
+  const response = await apiClient.post<TenantFiscalConfig>(
+    "/api/v1/fiscal/config/sync",
+    formData,
+    { headers: { "Content-Type": "multipart/form-data" } }
+  );
   return response.data;
 };
 
